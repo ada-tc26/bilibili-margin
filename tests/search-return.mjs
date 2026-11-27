@@ -12,6 +12,24 @@ const ctx = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), 'm
   args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
 });
 const results = [], errors = [];
+async function assertImeEnter(input) {
+  for (const key of [{ isComposing: true }, { isComposing: false, keyCode: 229 }]) {
+    const value = await input.inputValue();
+    const accepted = await input.evaluate((element, key) => {
+      element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, composed: true }));
+      const end = () => element.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, composed: true }));
+      // Safari can deliver compositionend before the Enter that commits the candidate.
+      if (!key.isComposing) end();
+      const event = new KeyboardEvent('keydown', { key: 'Enter', ...key, bubbles: true, composed: true, cancelable: true });
+      const accepted = element.dispatchEvent(event);
+      if (key.isComposing) end();
+      return accepted;
+    }, key);
+    assert.equal(accepted, true, 'IME Enter must be left to the input method');
+    assert.equal(await input.inputValue(), value, 'IME Enter must preserve the search query');
+    assert.equal(await input.evaluate(element => element.matches(':focus')), true, 'IME Enter must keep search focused');
+  }
+}
 try {
   await installMocks(ctx);
   await ctx.route('https://search.bilibili.com/**', r => r.request().resourceType() === 'document' ? r.fulfill({ contentType: 'text/html', body: `<!doctype html><meta charset="utf-8"><title>Results</title>
@@ -82,10 +100,11 @@ try {
       assert.equal(await input.inputValue(), '保留的草稿');
     }
     await open();
-    await input.fill('测试视频');
+    await input.fill('apple');
+    await assertImeEnter(input);
     const popup = page.waitForEvent('popup');
     await input.press('Enter');
-    const target = await popup; await target.waitForLoadState('domcontentloaded'); await target.close(); await page.bringToFront();
+    const target = await popup; await target.waitForURL(url => url.searchParams.get('keyword') === 'apple'); await target.close(); await page.bringToFront();
     const atNavigation = await page.evaluate(() => { const r=document.querySelector('#margin-root').shadowRoot; return {hero:r.querySelector('.hero-search').dataset.open,palette:r.querySelector('.cp').dataset.open,hidden:r.querySelector('.cp').hidden,focused:r.activeElement?.tagName}; });
     assert.equal(atNavigation.hero, 'false'); assert.equal(atNavigation.palette, 'false'); assert.equal(atNavigation.hidden, true);
     assert.notEqual(atNavigation.focused, 'INPUT', 'returning must not retain search focus');
@@ -114,9 +133,7 @@ try {
     await input.pressSequentially('ef ef');
     assert.equal(await input.inputValue(), 'ef ef');
     assert.deepEqual(await page.evaluate(() => window.playerKeys), []);
-    await input.evaluate(element => element.dispatchEvent(new KeyboardEvent('keydown', {
-      key: 'Enter', isComposing: true, bubbles: true, composed: true, cancelable: true,
-    })));
+    await assertImeEnter(input);
     assert.equal(await host.locator('.cp').getAttribute('data-open'), 'true', 'IME Enter must not submit');
     await input.press('ArrowDown');
     await input.press('Escape');

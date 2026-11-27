@@ -194,7 +194,8 @@ export function createHeroSearch(app: () => HTMLElement, _onPalette?: () => void
   });
   input.addEventListener('keydown', (e) => {
     e.stopPropagation();
-    if (e.isComposing) return;
+    // Safari can clear isComposing before the keydown that confirms an IME candidate.
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       if (!isOpen()) open();
       if (!opts.length) return;

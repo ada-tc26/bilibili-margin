@@ -169,7 +169,7 @@ export function createCommandPalette(commands: Command[]): Palette {
   });
   const isCommandShortcut = (e: KeyboardEvent) => cmdK && (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k';
   const handleInputKey = (e: KeyboardEvent) => {
-    if (e.isComposing) return;
+    if (e.isComposing || e.keyCode === 229) return; // Safari may already have fired compositionend.
     if (isCommandShortcut(e)) { e.preventDefault(); close(); return; }
     const n = pane === 'l' ? rows.length : cmds.length;
     const step = (d: number) => { if (!n) return; if (pane === 'l') sel = (sel + d + n) % n; else csel = (csel + d + n) % n; mark(); };
