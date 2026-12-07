@@ -12,10 +12,10 @@ import { FilterRuntime } from '../filter-runtime';
 import { targetOfVideo } from '../filter-targets';
 import { videoCard, skeleton, refreshCardFollow } from './card';
 import { toast } from './controls';
-import { h, icon, ICONS, guardTyping } from './dom';
+import { h, icon, ICONS, guardTyping } from '../dom';
 import { createFavorites } from './favorites';
-import { createHeader, SITE_LINKS, type Header } from './header';
-import { shouldPlayIntro, setIntroActive } from './intro/gate';
+import { COURSE_ENTRY, createHeader, SITE_LINKS, type Header } from './header';
+import { shouldPlayIntro, setIntroActive } from '../intro-gate';
 import { createHeroSearch } from './hero-search';
 import { createFootprintCard } from './footprint';
 import { createWeather } from './weather';
@@ -24,7 +24,7 @@ import { attachPreview } from './preview';
 import { attachRecommendationFeedback } from './recommendation-feedback';
 import { createSettingsPanel, type SettingsPanel } from './settings-panel';
 import type { Sheet } from './sheet';
-import { attachGlass, filtersIn } from './liquid-glass';
+import { filtersIn } from './liquid-glass';
 import { createCommandPalette } from './command-palette';
 import { createContextMenu } from './context-menu';
 import { bindCardMenu } from './card-menu';
@@ -36,6 +36,8 @@ import css from '../styles/index';
 import { mountUpdateNotice } from './update-notice';
 import { mountUpdateReminder } from './update-reminder';
 import { attachNavigationGlass } from './navigation-glass';
+import { attachTakeoverScrollBridge } from './scroll-bridge';
+import { attachTabsIndicator, setBarStuck } from './tabs-indicator';
 
 type Tab = Settings['homeDefaultTab'];
 type Snap = { tab: Tab; items: Video[]; page: number; appIdx: BiliId; followOffset: string; done: boolean; batchStart: number };
@@ -114,7 +116,7 @@ export class MarginApp {
 
   update(s: Settings): void {
     s = this.themeWriter.sync(s);
-    if (this.app) this.app.dataset.glass = s.glass;
+    if (this.app) { this.app.dataset.glass = s.glass; this.app.dataset.glassPreset = s.glassPreset; }
     this.app.classList.toggle('margin-ui-still', !s.uiEffects);
     const prev = this.settings;
     this.settings = s;
@@ -136,7 +138,7 @@ export class MarginApp {
     if (prev.homeHide.join() !== s.homeHide.join()) { this.cardCache.clear(); this.syncHide(); this.repaint(); }
     const order = normalizeHomeOrder(s.homeOrder);
     if (order.join('|') !== this.orderKey) this.applyOrder(order);
-    if (prev.reduceMotion !== s.reduceMotion || prev.theme !== s.theme || prev.palette !== s.palette || JSON.stringify(prev.bg) !== JSON.stringify(s.bg)) this.applyTheme();
+    if (prev.reduceMotion !== s.reduceMotion || prev.theme !== s.theme || JSON.stringify(prev.bg) !== JSON.stringify(s.bg)) this.applyTheme();
     this.head.setMsgRemind(s.msgRemind);
     this.applyBatchSettings(prev);
     this.panel.sync(s);
@@ -150,7 +152,6 @@ export class MarginApp {
   private applyTheme(): void {
     const t = this.resolvedTheme();
     this.app.dataset.theme = t;
-    this.app.dataset.palette = this.settings.palette;
     this.app.dataset.bg = this.settings.bg.mode;
     this.app.dataset.cols = String(this.settings.cols || 'auto');
     this.app.dataset.homeWidth = this.settings.homeWidth;
@@ -158,7 +159,7 @@ export class MarginApp {
     this.app.classList.toggle('margin-ui-still', !this.settings.uiEffects);
     this.app.classList.toggle('header-static', this.settings.headerStatic);
     this.sunMoon.set(t, !reducedMotion());
-    this.bg.apply(this.settings.bg, t, this.settings.palette)
+    this.bg.apply(this.settings.bg, t)
       .catch(() => console.warn('[MARGIN] 背景暂时不可用'))
       .then(() => this.panel?.sync(this.settings));
   }
@@ -287,6 +288,7 @@ export class MarginApp {
       { id: 'fav', title: '打开收藏夹', cat: '操作', icon: ICONS.fav, keys: ['收藏'], run: () => this.fav.open() },
       { id: 'foot', title: '看足迹', desc: '一年的 B 站热力图', cat: '跳转', icon: ICONS.heat, keys: ['热力图', '足迹'], run: () => this.showFoot() },
       { id: 'theme', title: '切换亮色 / 暗色', cat: '操作', icon: ICONS.moon, keys: ['主题', '夜间', 'dark', 'light'], run: () => this.toggleTheme() },
+      { id: 'wallpaper-studio', title: '打开动态壁纸库', desc: '管理本地视频与 Steam 431960 动态壁纸', cat: '操作', icon: ICONS.play, keys: ['壁纸', '动态壁纸', '背景', 'wallpaper', 'steam', '431960'], run: () => { void chrome.runtime.sendMessage({ margin: 'open-wallpaper-manager' }); } },
       { id: 'settings', title: '打开设置', cat: '操作', icon: ICONS.gear, keys: ['背景', '过滤', '屏蔽'], run: () => this.panel.sheet.open() },
       { id: 'top', title: '回到顶部', cat: '操作', icon: ICONS.top, run: () => this.app.scrollTo({ top: 0, behavior: 'smooth' }) },
       { id: 'later', title: '稍后再看', cat: '跳转', icon: ICONS.later, keys: ['watchlater'], run: () => later.open() },
@@ -302,6 +304,7 @@ export class MarginApp {
       'separator',
       { title: '收藏', icon: ICONS.fav, run: () => this.fav.open() },
       { title: '稍后', icon: ICONS.later, run: () => later.open() },
+      COURSE_ENTRY,
       { title: '足迹', icon: ICONS.heat, run: () => this.showFoot() },
     ] });
     this.sunMoon = head.sunMoon;
@@ -371,7 +374,7 @@ export class MarginApp {
       ['feed', [this.grid, this.status, this.sentinel]],
       ['footer', [footer]],
     ]);
-    this.app = h('div', { class: 'app home', 'data-glass':this.settings.glass },
+    this.app = h('div', { class: 'app home', 'data-glass': this.settings.glass, 'data-glass-preset': this.settings.glassPreset },
       this.bg.el,
       header,
       main,
@@ -393,6 +396,7 @@ export class MarginApp {
     mountCardPlayback(this.root, this.app, this.bg, resumeFeed);
     document.addEventListener('visibilitychange', resumeFeed);
     this.root.append(this.app);
+    attachTakeoverScrollBridge(this.app);
     this.applyOrder(this.settings.homeOrder);
     // 汇流背景的点线汇向首页搜索栏（搜索框隐藏时汇向屏幕中心）
     this.syncHide();
@@ -407,34 +411,55 @@ export class MarginApp {
         .catch((e) => { console.error('[MARGIN] intro', e); cover.remove(); setIntroActive(false); });
     }
     let scrollT = 0;
+    let heroFrame = 0;
+    let heroNearTop = true;
+    let stickyRootTop: number | null = null;
+    const syncBarStuck = () => {
+      if (this.app.scrollTop > 1600 && bar.classList.contains('stuck')) return;
+      const top = stickyRootTop ?? (this.app.getBoundingClientRect().top + (this.app.classList.contains('header-static') ? 0 : 72));
+      const rect = barMark.getBoundingClientRect();
+      if (rect.bottom <= top) setBarStuck(bar, true, tabsInd);
+      else if (rect.top >= top) setBarStuck(bar, false, tabsInd);
+    };
     this.app.addEventListener('scroll', () => {
-      this.syncHeroAway();
+      if (!heroFrame && (heroNearTop || this.app.scrollTop <= 1600 || !bar.classList.contains('stuck'))) {
+        heroFrame = requestAnimationFrame(() => {
+          heroFrame = 0;
+          if (heroNearTop) this.syncHeroAway();
+          syncBarStuck();
+        });
+      }
       this.bg.redraw();
-      if (!scrollT) this.app.classList.add('scrolling');
+      if (!scrollT) this.bg.cap(30);
       clearTimeout(scrollT);
       scrollT = window.setTimeout(() => {
-        scrollT = 0; this.app.classList.remove('scrolling');
-        // 滚过首屏后背景基本被卡片盖住，30 帧就够
+        scrollT = 0;
+        // 滚过首屏后背景基本被卡片盖住，30 帧就够；回到首屏恢复满帧
         this.bg.cap(this.app.scrollTop > innerHeight * 0.8 ? 30 : 0);
         this.fillIfShort();
       }, 160);
     }, { passive: true });
     const lg = filtersIn(this.root);
     attachNavigationGlass(head, lg);
-    attachGlass(tabs, lg); attachGlass(refresh, lg); attachGlass(this.backBtn, lg); attachGlass(rank, lg); attachGlass(this.batchBar, lg);
-    attachGlass(classicSources, lg);
+    const tabsInd = attachTabsIndicator(tabs);
+    void refresh; void rank; void classicSources;
     bindCardMenu(this.grid, cm, () => this.app, { onBlock: (x) => this.blockUp(x), onLater: () => later.open(), onDislike: (x, el) => this.nope(x, el) });
     const favGrid = this.fav.el.querySelector('.fav-grid') as HTMLElement | null;
     if (favGrid) bindCardMenu(favGrid, cm, () => this.app, { onLater: () => later.open() });
-    new IntersectionObserver(([e]) => {
-      const top = e.rootBounds?.top;
+    new IntersectionObserver((entries) => {
+      const e = entries[entries.length - 1];
+      const top = e?.rootBounds?.top;
       if (top == null) return;
+      stickyRootTop = top;
       // 标记完全越过才收拢，完全回到视口才展开，避免吸顶临界处反复切换。
-      if (e.boundingClientRect.bottom <= top) bar.classList.add('stuck');
-      else if (e.boundingClientRect.top >= top) bar.classList.remove('stuck');
+      if (e.boundingClientRect.bottom <= top) setBarStuck(bar, true, tabsInd);
+      else if (e.boundingClientRect.top >= top) setBarStuck(bar, false, tabsInd);
     }, { root: this.app, rootMargin: '-72px 0px 0px 0px', threshold: [0, 1] }).observe(barMark);
-    // 大搜索框进入顶栏前交接，避免透过透明顶栏看到两个搜索框。
-    new IntersectionObserver(() => this.syncHeroAway(), {
+    // 大搜索框进入顶栏前交接，避免透过透明顶栏看到两个搜索框；滚出首屏后跳过逐帧几何读取。
+    new IntersectionObserver(([e]) => {
+      heroNearTop = !!e?.isIntersecting;
+      this.syncHeroAway();
+    }, {
       root: this.app, rootMargin: '-72px 0px 0px 0px', threshold: [0, 0.25, 0.5, 0.75, 1],
     }).observe(hero);
     hero.addEventListener('focusout', () => requestAnimationFrame(() => this.syncHeroAway()));

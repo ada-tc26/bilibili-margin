@@ -2,9 +2,8 @@ import type { Video } from './api/feed';
 import type { LaterItem } from './api/search';
 import type { HistItem } from './api/history';
 import type { Dyn } from './api/dyn';
-import type { PopRow } from './ui/dyn-pop';
 import type { MsgCard } from './api/msg';
-import { parseCountText, parseDurationText } from './parse';
+import { parseCountText, parseDurationText } from '../shared/parse';
 import { cachedTags, bvidFromHref } from './tags';
 import type { FilterTarget } from './filter';
 
@@ -56,7 +55,8 @@ export const targetOfDyn = (d: Dyn): FilterTarget => {
   };
 };
 
-export const targetOfPopRow = (r: PopRow): FilterTarget => {
+/** 悬停列表的一行（ui/dyn-pop.ts 的 PopRow 子集：只要能过滤需要的字段） */
+export const targetOfPopRow = (r: { href: string; title: string; who?: string; sub?: string }): FilterTarget => {
   const bvid = bvidFromHref(r.href);
   return {
     title: r.title,

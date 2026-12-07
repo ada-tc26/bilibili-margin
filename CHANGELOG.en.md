@@ -4,6 +4,108 @@
 
 Entries are grouped according to [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version headings link to their GitHub releases. Display versions (`version_name`) and GitHub Release titles use three-part SemVer (`X.Y.Z`). The browser-store `manifest.version` and Git tags follow a monotonically increasing `0.Y0.Z` scheme (`0.60.x` → `0.70.x`) solely for Chrome/Edge extension store upgrade ordering. Every formal release must document all user-facing changes since the previous release in both `CHANGELOG.md` and `CHANGELOG.en.md`. `npm run check:release` and the build automatically validate the release entries' format.
 
+## [v0.7.12](https://github.com/jiuyang5354/bilibili-margin/releases/tag/v0.70.12) · 2026-12-07
+
+### Added
+
+- Enable Courses in the toolbar settings to open the course center from the book icon. Course listings and lesson pages use MARGIN styling, and the lesson player supports widescreen, theater mode and fullscreen.
+
+### Fixed
+
+- HD split view now lays out both columns earlier on regular videos and Watch Later. Leaving fullscreen preserves the comment thread and its scroll position. Comment timestamps, actions and input hints fit better in a narrow sidebar.
+- Clicking a post’s text or empty space keeps you in the feed. Use the details link on a post or its quoted original to open it. Repost, comment and like controls have larger click targets.
+- The player’s lights-out mode now dims the surrounding page while keeping the video at its original brightness and the player controls accessible.
+
+## [v0.7.11](https://github.com/jiuyang5354/bilibili-margin/releases/tag/v0.70.11) · 2026-12-06
+
+### Added
+
+- Remove a conversation from the header of a private chat in Messages. Confirmation removes it from the session list and preserves the chat history.
+- In Edge and Chrome, import the Steam Workshop Audio Visualizer and compatible presets such as 电摇. Scan a directory containing the original project and preset to play the author's artwork offline and drive its spectrum from a shared audio source.
+
+### Fixed
+
+- Fixed the HD split-view header bouncing at the bottom of the video pane and the player's rounded backing slipping during scrolling. Windowed playback reduces toolbar compositing and repeated document scans.
+- Watch pages and in-site video dialogs can skip explicitly labeled Bilibili ad chapters with undo. The previous community service has closed. Unmarked sections play normally.
+- Repair legacy wallpaper entries that had only a poster or a single video layer from their Steam directory. Repair preserves the active wallpaper and rotation choices. Fixed playback retries, rapid switching and interrupted audio sessions.
+- Fixed chat text overlapping the expanded viewer rankings in live rooms.
+
+## [v0.7.10](https://github.com/jiuyang5354/bilibili-margin/releases/tag/v0.70.10) · 2026-12-06
+
+### Added
+
+- Open release history from the extension popup, settings overview or update notice to read announcements offline. Search by version or date, then select a release with the arrow keys and Enter.
+- The wallpaper library can share tab or system audio with audio-responsive scenes. Keep the library page open while sharing.
+
+### Changed
+
+- Home search and the search results page use smoked glass panels and sliding highlights for suggestions, history and trending searches. The home category bar animates into a glass capsule when pinned.
+- Listening mode carries the selected glass material and theme through the lyrics panel, playback controls and lyrics source menu. All five spectrum styles hold still when playback pauses.
+- Author cards and action bars on post detail pages, plus activity, profile, chat and player panels in live rooms, now reflect the selected glass material.
+
+### Fixed
+
+- Steam Workshop compositions keep their original scene package, including audio-driven scaling and pointer tracking. Scanning the entire `431960` folder resolves installed parent scenes for presets and applies the preset author’s settings. Compatible Edge and Chrome builds render live scenes. Firefox displays a static cover.
+- Scene covers stay still. The library explains when a scene cannot run, retries video read or decode errors and suspends the scene startup timeout in background tabs. Scan again and apply to refresh an existing import.
+- Fixed a brief black screen when returning from video comments to the top, as well as poll card borders, clipped vote checkmarks and the underline beneath comment counts on post detail pages.
+
+## [v0.7.9](https://github.com/jiuyang5354/bilibili-margin/releases/tag/v0.70.9) · 2026-12-05
+
+### Added
+
+- Added Steam Scene live wallpaper rendering for Wallpaper Engine scenes in supported browsers. Windows users can opt in to a script that updates unpacked installations.
+
+### Changed
+
+- Refined the liquid-glass finish with edge refraction and rim highlights on header buttons. Restored the watch-page command palette’s frosted finish and corrected the hanging ID card’s rounded corners and transparent background.
+
+### Fixed
+
+- Reply notifications now show grouped comment counts and omit duplicate notifications at page boundaries. Fixed emoji previews in replies.
+- Restored native video aspect-ratio settings. Fixed overlapping player controls, small titles and unclickable Comments and Related tabs in the HD split layout.
+- Fixed weather card dismissal with network access disabled, background scrolling in the image viewer and a blank player when returning to the top of the watch page.
+- Preserved prefixed view counts when ranking videos in the dynamic feed.
+
+### Security
+
+- Updated the DOMPurify HTML sanitizer to 3.5.1.
+
+## [v0.7.8](https://github.com/jiuyang5354/bilibili-margin/releases/tag/v0.70.8) · 2026-12-02 · Watch HD Split Layout, Space Fan Medal, Compact Window Header Auto-Hide, Gesturefy/Vimium Compatibility & Unified Card Controls
+
+### Added
+
+- Added an optional Watch-page **HD split layout** (Settings → Watch Page, off by default): full-height two-column independent scrolling with a sticky Comments / Related segmented bar on the right, configurable sidebar width (`360 / 400 / 440px`) and default tab, and automatic anchor restoration when switching to wide, web fullscreen, fullscreen, compact, music mode, or viewports below `1024px`.
+- Added **fan medal** badges to the Space profile header, rendering the active medal name, level, and gradient palette with a direct link to the creator's space.
+- Added a top-level **Search Header "Command" Button** toggle right under Settings → Search & Header (synced with Header Entries) plus a right-click **Hide "Command" Button** menu directly on the button.
+
+### Changed
+
+- Moved the homepage video card **"Followed" (`已关注`)** badge to the leading edge of the author row and restyled it as a bold, accent-tinted pill for instant scanability.
+- Unified cover overlay button positions across all card surfaces (**in-page play bottom-left, watch-later top-right, duration bottom-right**): updated Dynamic Feed, Space Dynamics, Header Dynamic detail popover, History timeline & dense grid, Space list view (also adding Watch Later), and exact-search cards while intentionally keeping native Bilibili search cards' play button at top-left to clear native bottom-left play counts.
+
+### Fixed
+
+- Fixed **Gesturefy** mouse gestures and **Vimium** keyboard navigation on takeover pages: replaced full-`body` hiding with extension-exempt child hiding, lowered takeover `z-index` below extension overlays, added a bidirectional scroll bridge for Vimium scrolling, suppressed MARGIN context menus after right-button drags (`> 8px`), and respected `defaultPrevented` on `/` and playback speed shortcuts.
+- Fixed the watch-page header obscuring video playback in compact / QQ Browser pop-out windows and Document PiP: compact viewports now automatically hide the fixed header and collapse top padding, reveal a compact single-row bar on top-edge hover, and restore automatically on desktop resize.
+
+## [v0.7.7](https://github.com/jiuyang5354/bilibili-margin/releases/tag/v0.70.7) · 2026-12-01 · In-Feed Polls, Reply Emotes & Likes, Command Button Toggle & Code Cleanup
+
+### Added
+
+- Poll cards in the activity feed can now be voted on directly (#286, #289): cards display the poll title, all options, and participant count, handling single/multi-choice, voted, and ended states like Bilibili while refreshing per-account state; native poll cards inside opus detail pages also follow the MARGIN theme.
+- Replies to Me in Message Center now renders Bilibili emotes, and inline replies support the emote picker and comment likes (#281).
+- Added an independent toggle under Settings → Search & Header to hide the search header command button (#282).
+
+### Changed
+
+- Consolidated shared internal modules and documentation: shared route predicates, DOM helpers, and storage keys (#284, #287), unified `csrf()`, `https()`, and `postForm()` exports in `api/http.ts` (#290), clarified redesign page scopes and serialized footprint exports (#283, #288), and added repository contribution and security guidelines.
+
+### Fixed
+
+- Preserved caret continuity and immediate typing when transitioning focus from the homepage search input to the command palette (#282).
+- Fixed the 1px gap below the web fullscreen progress bar (#285).
+- Fixed Firefox top-level content-script route detection, reduced-motion notifications independent of animation frames, and optional `refresh` handling in `createMessageComposer`.
+
 ## [v0.7.6](https://github.com/jiuyang5354/bilibili-margin/releases/tag/v0.70.6) · 2026-11-29 · In-Page Video Modal, Settings Diff/Reset, Message Recall & 64-Bit ID Fixes
 
 ### Added

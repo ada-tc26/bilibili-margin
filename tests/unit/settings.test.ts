@@ -19,6 +19,12 @@ const setChromeMock = () => {
 };
 
 describe('settings 迁移（merge / loadSettings）', () => {
+  it('旧版配色不再写回，仍保留主题与命令面板动画速度', async () => {
+    store.set('margin:settings', { palette: 'mist', theme: 'dark', paletteSpeed: 125 });
+    const saved = await saveSettings({ accent: 'blue' });
+    expect(saved).toMatchObject({ theme: 'dark', paletteSpeed: 125, accent: 'blue' });
+    expect(saved).not.toHaveProperty('palette');
+  });
   it('后台保存失败后队列仍处理其他页面的 patch', async () => {
     const sendMessage = vi.fn(async request => ({ settings: await writeSettings(request) }));
     Object.assign(chrome, { runtime: { sendMessage } });
@@ -98,6 +104,15 @@ describe('settings 迁移（merge / loadSettings）', () => {
     expect((await loadSettings()).watchHeaderHide).toBe(true);
     expect(sanitizeSettings({ watchHeaderHide: true })?.watchHeaderHide).toBe(true);
     expect(sanitizeSettings({ watchHeaderHide: 'true' })?.watchHeaderHide).toBe(false);
+  });
+  it('播放页 HD 分栏布局及右侧栏宽度 / 默认标签默认关闭并校验合法枚举', async () => {
+    expect(DEFAULTS).toMatchObject({ watchHdLayout: false, watchHdWidth: 400, watchHdTab: 'comments' });
+    await saveSettings({ watchHdLayout: true, watchHdWidth: 440, watchHdTab: 'recommend' });
+    expect(await loadSettings()).toMatchObject({ watchHdLayout: true, watchHdWidth: 440, watchHdTab: 'recommend' });
+    expect(sanitizeSettings({ watchHdLayout: true, watchHdWidth: 360, watchHdTab: 'recommend' }))
+      .toMatchObject({ watchHdLayout: true, watchHdWidth: 360, watchHdTab: 'recommend' });
+    expect(sanitizeSettings({ watchHdLayout: 'yes', watchHdWidth: 999, watchHdTab: 'other' }))
+      .toMatchObject({ watchHdLayout: false, watchHdWidth: 400, watchHdTab: 'comments' });
   });
   it('静态顶栏默认关闭，可保存并且只接受布尔值', async () => {
     expect(DEFAULTS.headerStatic).toBe(false);
@@ -271,11 +286,6 @@ describe('settings 迁移（merge / loadSettings）', () => {
     expect(s.zoom).toBe(110);
     expect(s.radius).toBe(100);
     expect(s.filters.minViews).toBe(0);
-  });
-
-  it('旧版 palette=mist 一律回落 classic', async () => {
-    store.set('margin:settings', { palette: 'mist' });
-    expect((await loadSettings()).palette).toBe('classic');
   });
 
   it('枚举外字段回落默认：zoom / radius / commentSize / titleFont / theme', async () => {

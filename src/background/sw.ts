@@ -7,9 +7,7 @@ import { decimalId, positiveId, readJson } from '../shared/json';
 import { APP, FEED_BASE, appSign, toAppItem, type AppAuth, type AppItem, type AppMessage } from '../shared/app-feed';
 import { appAuthState, readAppAuth, rememberAppAuth, revokeAppAuth, saveAppAuth } from './app-auth';
 import type { FpMessage } from '../shared/activity';
-import { getSponsorSegments } from './sponsor';
 import { handleFootprint } from './footprint';
-import type { SponsorMessage } from '../shared/sponsor';
 import { clearSearchHistory, handleHistory, protectAuthStorage, trustedSender } from './privacy';
 import { SEARCH_HISTORY_KEY, type HistoryMessage } from '../shared/privacy';
 import { recordVersionInstall } from './updates';
@@ -17,23 +15,19 @@ import { claimReminder, initReminder, runCheck, syncSchedule, UPDATE_ALARM } fro
 import { isReleaseUrl } from '../shared/update-reminder';
 import { handleWeatherLocation } from './weather-location';
 import type { WeatherLocationMessage } from '../shared/weather-location';
-import { writeSettings, type SettingsWrite } from '../shared/settings';
+import { onSettingsChange, writeSettings, type SettingsWrite } from '../shared/settings';
 
 let queue: Promise<unknown> = Promise.resolve();
 const serial = <T>(fn: () => Promise<T>): Promise<T> => { const p = queue.then(fn, fn); queue = p.catch(() => {}); return p; };
 const authReady = protectAuthStorage();
 void authReady.catch(() => {});
-chrome.storage.onChanged.addListener((changes, area) => {
-  const change = changes['margin:settings'];
-  if (area !== 'local' || !change) return;
-  const previous = change.oldValue as { searchHistory?: boolean; updateInterval?: number; privacyExternal?: boolean; enabled?: boolean } | undefined;
-  const next = change.newValue as { searchHistory?: boolean; updateInterval?: number; privacyExternal?: boolean; enabled?: boolean } | undefined;
-  if (next?.searchHistory !== true) {
-    void serial(() => previous?.searchHistory === true ? clearSearchHistory() : chrome.storage.local.remove(SEARCH_HISTORY_KEY)).catch(() => {});
+onSettingsChange((next, previous) => {
+  if (!next.searchHistory) {
+    void serial(() => previous.searchHistory ? clearSearchHistory() : chrome.storage.local.remove(SEARCH_HISTORY_KEY)).catch(() => {});
   }
   // 更新周期变了就重新排期；刚打开周期时顺便查一次，不用等第一个闹钟
-  if (previous?.updateInterval !== next?.updateInterval || previous?.privacyExternal !== next?.privacyExternal || previous?.enabled !== next?.enabled) {
-    void serial(() => syncSchedule()).then(() => (next?.updateInterval ? runCheck() : undefined)).catch(() => {});
+  if (previous.updateInterval !== next.updateInterval || previous.privacyExternal !== next.privacyExternal || previous.enabled !== next.enabled) {
+    void serial(() => syncSchedule()).then(() => (next.updateInterval ? runCheck() : undefined)).catch(() => {});
   }
 });
 
@@ -103,8 +97,8 @@ async function handleApp(m: AppMessage): Promise<unknown> {
 
 type OpenVideoTabMessage = { margin: 'open-video-tab'; bvid: string };
 
-chrome.runtime.onMessage.addListener((m: FpMessage | AppMessage | SponsorMessage | HistoryMessage | WeatherLocationMessage | OpenVideoTabMessage | SettingsWrite | { margin: 'claim-update-reminder' } | { margin: 'open-release-check' } | { margin: 'open-release-page'; url?: unknown }, sender, reply) => {
-  if (!m || !['app', 'fp', 'sponsor', 'privacy', 'weather-location', 'settings', 'claim-update-reminder', 'open-video-tab', 'open-release-check', 'open-release-page'].includes(m.margin)) return;
+chrome.runtime.onMessage.addListener((m: FpMessage | AppMessage | HistoryMessage | WeatherLocationMessage | OpenVideoTabMessage | SettingsWrite | { margin: 'claim-update-reminder' } | { margin: 'open-release-check' } | { margin: 'open-release-page'; url?: unknown } | { margin: 'open-wallpaper-manager' }, sender, reply) => {
+  if (!m || !['app', 'fp', 'privacy', 'weather-location', 'settings', 'claim-update-reminder', 'open-video-tab', 'open-release-check', 'open-release-page', 'open-wallpaper-manager'].includes(m.margin)) return;
   if (!trustedSender(sender, chrome.runtime.id)) { reply({ ok: false, error: '消息来源无效' }); return; }
   if (m.margin === 'settings') {
     writeSettings(m).then(settings => reply({ settings }), () => reply({ ok: false }));
@@ -123,6 +117,12 @@ chrome.runtime.onMessage.addListener((m: FpMessage | AppMessage | SponsorMessage
       .then(() => reply({ ok: true }), () => reply({ ok: false }));
     return true;
   }
+  if (m.margin === 'open-wallpaper-manager') {
+    const url = chrome.runtime.getURL('wallpaper.html');
+    chrome.tabs.create({ url })
+      .then(() => reply({ ok: true }), () => reply({ ok: false }));
+    return true;
+  }
   if (m.margin === 'open-video-tab') {
     if (!sender.tab || typeof m.bvid !== 'string' || !/^BV[0-9A-Za-z]{10}$/.test(m.bvid)) {
       reply({ ok: false });
@@ -137,7 +137,6 @@ chrome.runtime.onMessage.addListener((m: FpMessage | AppMessage | SponsorMessage
   }
   if (m.margin === 'weather-location') { serial(() => handleWeatherLocation(m)).then(reply, () => reply({ ok: false, error: '天气位置保存失败' })); return true; }
   if (m.margin === 'privacy') { serial(() => handleHistory(m)).then(reply, () => reply({ ok: false, entries: [] })); return true; }
-  if (m && m.margin === 'sponsor') { getSponsorSegments(m.bvid).then((segments) => reply({ ok: true, segments }), () => reply({ ok: false })); return true; }
   if (m && m.margin === 'app') { handleApp(m).then(reply, () => reply({ ok: false, error: '推荐请求失败，请稍后重试' })); return true; }
   if (!m || m.margin !== 'fp') return;
   serial(() => handle(m)).then(reply, (e) => reply({ ok: false, error: String(e) }));

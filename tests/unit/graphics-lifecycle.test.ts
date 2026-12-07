@@ -5,7 +5,7 @@ import { GateFlow } from '../../src/content/bg/gate';
 import { WatchHdrController } from '../../src/content/ui/watch-hdr';
 
 vi.mock('../../src/content/motion', () => ({ reducedMotion: () => false, onMotionChange: vi.fn() }));
-vi.mock('../../src/content/ui/dom', () => ({ h: (tag: string) => document.createElement(tag) }));
+vi.mock('../../src/content/dom', () => ({ h: (tag: string) => document.createElement(tag) }));
 vi.mock('../../src/content/bg/program', () => ({
   setupQuad: vi.fn(), ShaderProgram: class { bind() {} draw() {} },
 }));
@@ -41,6 +41,16 @@ beforeEach(() => {
   }) }));
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it('reads the persisted shader thumbnails only on first use', async () => {
+  const getItem = vi.fn(() => JSON.stringify({ 'silk:light': 'data:image/jpeg;base64,fixture' }));
+  vi.stubGlobal('localStorage', { getItem });
+  const { cachedThumb } = await vi.importActual<typeof import('../../src/content/bg/program')>('../../src/content/bg/program');
+  expect(getItem).not.toHaveBeenCalled();
+  expect(cachedThumb('silk', 'light')).toBe('data:image/jpeg;base64,fixture');
+  expect(cachedThumb('silk', 'dark')).toBeNull();
+  expect(getItem).toHaveBeenCalledExactlyOnceWith('margin:thumbs:v2');
+});
 
 it('does not schedule shader frames after WebGL initialization fails', async () => {
   context.mockReturnValue(null);

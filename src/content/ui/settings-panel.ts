@@ -1,18 +1,20 @@
 import type { BgMode, ClassicSource, HomeBit, HomeSection, Settings, ShaderId, Theme } from '../../shared/settings';
 import { BG_IMAGE_KEY, clampPaletteSpeed, cleanFont, DEFAULTS, HOME_BITS, HOME_SECTION_NAMES, REDESIGN_PAGES, REDESIGN_LABELS, normalizeHomeOrder, replaceSettings, sanitizeSettings, saveSettings } from '../../shared/settings';
-import { ACTIVITY_KEY, sanitizeActivity } from '../../shared/activity';
-import { importActivity } from '../footprint/store';
+import { BG_WALLPAPER_SUMMARY_KEY, clampWallpaperBlur, clampWallpaperRate, WALLPAPER_RATES, type WallpaperFit, type WallpaperRotate, type WallpaperSummary } from '../../shared/wallpaper';
+import { sanitizeActivity } from '../../shared/activity';
+import { exportActivity, importActivity } from '../footprint/store';
 import { compressImage } from '../bg/background';
 import { SHADER_IDS, SHADER_NAMES } from '../bg/shaders';
 import { cachedThumb, shaderThumb } from '../bg/program';
 import { block, chipInput, pillToggles, rangeSlider, row, segmented, stepSlider, toast, toggle } from './controls';
 import { clampBatchSize } from '../../shared/batch';
-import { fmtCount, h, icon, ICONS } from './dom';
+import { fmtCount, h, icon, ICONS } from '../dom';
 import { createSettingsPage, setSettingsDrawerOpen, type SettingsPage } from './settings-page';
 import { preferenceName, preferenceValue, resetPreferences, type Preference } from './settings-preferences';
-import { SITE_LINKS } from './header';
+import { COURSE_ENTRY, SEARCH_COMMAND_ENTRY, SITE_LINKS } from './header';
 import { appPoll, appQr, appRemember, appRevoke, appState } from '../api/appfeed';
 import { clearLoc, loadLoc, savedLoc, setLoc as setLocWithName } from '../api/weather';
+import { releaseHistory } from './release-history';
 import { createCityPicker } from './city-picker';
 import { forgetSearch } from '../api/search-history';
 import { checkRelease, newerRelease, ReleaseRateLimited } from '../../shared/releases';
@@ -60,8 +62,19 @@ function buildSettingsPanel(sheet: SettingsPage, get: () => Settings, currentSha
 
   const theme = segmented<Theme>([['auto', '跟随系统'], ['light', '亮色'], ['dark', '暗色']], s0.theme, (v) => save({ theme: v }));
   const searchStyle = segmented<Settings['searchStyle']>([['classic', '旧版'], ['new', '新版']], s0.searchStyle, (v) => { save({ searchStyle: v }); paintDeps(); });
-  const accent = segmented<Settings['accent']>([['classic','经典'],['blue','哔哩蓝'],['pink','哔哩粉']],s0.accent,(accent) => save({ accent }));
-  const glass = segmented<Settings['glass']>([['soft','柔和磨砂'],['liquid','液态折射'],['flat','简洁平面']],s0.glass,(glass) => save({ glass }));
+  type GlassChoice = 'soft' | 'clear' | 'prism' | 'flat';
+  const glassChoiceOf = (s: Pick<Settings, 'glass' | 'glassPreset'>): GlassChoice =>
+    s.glass === 'flat' ? 'flat'
+      : s.glass === 'liquid' && s.glassPreset === 'prism' ? 'prism'
+        : s.glass === 'liquid' && s.glassPreset === 'clear' ? 'clear'
+          : 'soft';
+  const glassPatch = (choice: GlassChoice): Pick<Settings, 'glass' | 'glassPreset'> =>
+    choice === 'flat' ? { glass: 'flat', glassPreset: 'clear' }
+      : choice === 'clear' ? { glass: 'liquid', glassPreset: 'clear' }
+        : choice === 'prism' ? { glass: 'liquid', glassPreset: 'prism' }
+          : { glass: 'soft', glassPreset: 'clear' };
+  const accent = segmented<Settings['accent']>([['classic','经典'],['blue','哔哩蓝'],['pink','哔哩粉'],['wallpaper','随壁纸']],s0.accent,(accent) => save({ accent }));
+  const glass = segmented<GlassChoice>([['soft','柔和磨砂'],['clear','Apple 极清'],['prism','强折射棱镜'],['flat','简洁平面']], glassChoiceOf(s0), (choice) => { save(glassPatch(choice)); paintDeps(); });
   const watch = toggle(s0.watch, '其他页面重设计', (v) => { save({ watch: v }); paintDeps(); });
   const preview = toggle(s0.hoverPreview, '悬停预览', (v) => save({ hoverPreview: v }));
   const intro = toggle(s0.intro, '开场动画', (v) => save({ intro: v }));
@@ -184,21 +197,24 @@ function buildSettingsPanel(sheet: SettingsPage, get: () => Settings, currentSha
   fontReset.addEventListener('click', () => { fontIn.value = ''; saveFont(); });
   const fontBox = h('div', { class: 'city-box' }, h('div', { class: 'city-row' }, fontIn, fontReset));
   // 顶栏入口（v0.47.1）：每行一个开关；B 站入口可以上下调顺序
-  const OWN: [string, string][] = [['收藏', ICONS.fav], ['稍后', ICONS.later], ['足迹', ICONS.heat], ['原版', ICONS.exit], ['投稿', ICONS.upload]];
+  const OWN: [string, string][] = [['收藏', ICONS.fav], ['稍后', ICONS.later], [COURSE_ENTRY.title, COURSE_ENTRY.icon], ['足迹', ICONS.heat], ['原版', ICONS.exit], ['投稿', ICONS.upload]];
   const headList = h('div', { class: 'hl', role: 'list', 'aria-label': '顶栏入口' });
   const movable = [...SITE_LINKS.map((l) => [l.title,l.icon]),...OWN.filter(([title]) => title !== '投稿')];
   const siteOrder = (st: Settings) => [...st.headOrder.filter((t) => movable.some(([label]) => label === t)),...movable.map(([label]) => label).filter((t) => !st.headOrder.includes(t))];
   let paintedHead = '';
   const paintHead = (st = get()) => {
-    const key = JSON.stringify([st.headOrder, st.headHide]);
+    const key = JSON.stringify([st.headOrder, st.headHide, st.courseEnabled]);
     if (key === paintedHead) return;
     paintedHead = key;
     const active = (headList.getRootNode() as Document | ShadowRoot).activeElement as HTMLElement | null;
     const focusLabel = active && headList.contains(active) ? active.getAttribute('aria-label') : null;
     const order = siteOrder(st);
     const mkRow = (title: string, ic: string, i: number | null) => {
-      const on = !st.headHide.includes(title);
-      const sw = toggle(on, `顶栏显示${title}`, (v) => save({ headHide: v ? get().headHide.filter((x) => x !== title) : [...get().headHide, title] }).then(paintHead));
+      const course = title === COURSE_ENTRY.title;
+      const on = course ? st.courseEnabled : !st.headHide.includes(title);
+      const sw = toggle(on, `顶栏显示${title}`, (v) => save(course ? { courseEnabled: v } : {
+        headHide: v ? get().headHide.filter((x) => x !== title) : [...get().headHide, title],
+      }).then(paintHead));
       const mv = (d: number, label: string, paths: string) => {
         const b = h('button', { type: 'button', class: 'hl-mv', 'aria-label': `${title}${label}`, title: label }, icon(paths)) as HTMLButtonElement;
         if (i === null || i + d < 0 || i + d >= order.length) b.disabled = true;
@@ -211,11 +227,11 @@ function buildSettingsPanel(sheet: SettingsPage, get: () => Settings, currentSha
     };
     headList.replaceChildren(
       ...order.map((t, i) => mkRow(t, movable.find(([label]) => label === t)![1], i)),
-      mkRow('投稿',ICONS.upload,null));
+      mkRow('投稿',ICONS.upload,null), mkRow(SEARCH_COMMAND_ENTRY, ICONS.search, null));
     if (focusLabel) [...headList.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.getAttribute('aria-label') === focusLabel && !b.disabled)?.focus({ preventScroll:true });
   };
   paintHead();
-  const headReset = h('button', { type: 'button', class: 'ghost small', onclick: () => save({ headHide: [], headOrder: [] }).then(paintHead) }, h('span', {}, '恢复默认'));
+  const headReset = h('button', { type: 'button', class: 'ghost small', onclick: () => save({ headHide: [], headOrder: [], courseEnabled: DEFAULTS.courseEnabled }).then(paintHead) }, h('span', {}, '恢复默认'));
   const zoomS = segmented<string>([['100', '100%'], ['110', '110%'], ['120', '120%']], String(s0.zoom), (v) => save({ zoom: Number(v) as 100 | 110 | 120 }));
   const radS = segmented<string>([['0', '直角'], ['50', '小'], ['100', '默认'], ['150', '大']], String(s0.radius), (v) => save({ radius: Number(v) as 0 | 50 | 100 | 150 }));
   const cfsS = segmented<string>([['14', '14'], ['15', '15'], ['16', '16'], ['17', '17']], String(s0.commentSize), (v) => save({ commentSize: Number(v) as 14 | 15 | 16 | 17 }));
@@ -226,6 +242,8 @@ function buildSettingsPanel(sheet: SettingsPage, get: () => Settings, currentSha
   const dfsS = segmented<string>([['14', '14'], ['16', '16'], ['18', '18'], ['20', '20']], String(s0.dynamicSize), (v) => save({ dynamicSize: Number(v) as 14 | 16 | 18 | 20 }));
   const feedAutoT = toggle(s0.feedAutoRefresh, '动态自动刷新', (v) => save({ feedAutoRefresh: v }));
   const cmdKT = toggle(s0.cmdK, 'Ctrl+K 打开命令面板', (v) => save({ cmdK: v }));
+  const searchCmdBtnT = toggle(!s0.headHide.includes(SEARCH_COMMAND_ENTRY), '显示搜索页命令按钮', (v) =>
+    save({ headHide: v ? get().headHide.filter((x) => x !== SEARCH_COMMAND_ENTRY) : [...new Set([...get().headHide, SEARCH_COMMAND_ENTRY])] }).then(paintHead));
   // 视频 CDN 节点（v0.47.2）：列表 + 延迟测速；选中后新打开的视频生效
   const CDNS: [string, string][] = [
     ['', 'B 站默认'],
@@ -281,6 +299,9 @@ function buildSettingsPanel(sheet: SettingsPage, get: () => Settings, currentSha
   const autoW = toggle(s0.autoWeb, '自动网页全屏', (v) => save({ autoWeb: v }));
   const webS = toggle(s0.webScroll, '网页全屏可滚动', (v) => save({ webScroll: v }));
   const watchHeaderHideT = toggle(s0.watchHeaderHide, '顶栏下滚自动隐藏', (v) => save({ watchHeaderHide: v }));
+  const watchHdLayoutT = toggle(s0.watchHdLayout, 'HD 分栏布局', (v) => save({ watchHdLayout: v }));
+  const watchHdWidthS = segmented<string>([['360', '360px'], ['400', '400px'], ['440', '440px']], String(s0.watchHdWidth), (v) => save({ watchHdWidth: Number(v) as Settings['watchHdWidth'] }));
+  const watchHdTabS = segmented<Settings['watchHdTab']>([['comments', '评论'], ['recommend', '相关推荐']], s0.watchHdTab, (v) => save({ watchHdTab: v }));
   const spdK = toggle(s0.speedKeys, '倍速快捷键', (v) => save({ speedKeys: v }));
   const treeT = toggle(s0.replyTree, '楼中楼对话树', (v) => save({ replyTree: v }));
   const msgT = toggle(s0.msgRemind, '消息提醒', (v) => save({ msgRemind: v }));
@@ -321,8 +342,23 @@ function buildSettingsPanel(sheet: SettingsPage, get: () => Settings, currentSha
   const jumpT = toggle(s0.danmakuJump, '弹幕跳转建议', (v) => save({ danmakuJump: v }));
   const airT = toggle(s0.danmakuAirborne, '弹幕空降', (v) => save({ danmakuAirborne: v }));
 
-  const mode = segmented<BgMode>([['random', '随机'], ['fixed', '固定'], ['image', '图片'], ['off', '关闭']], s0.bg.mode, (v) => {
+  let wpSummary: WallpaperSummary | null = null;
+  const openWallpaperManager = async () => {
+    const res = await chrome.runtime.sendMessage({ margin: 'open-wallpaper-manager' }).catch(() => null);
+    if (!res?.ok) say('无法打开动态壁纸库，请重试');
+  };
+  const mode = segmented<BgMode>([['random', '随机'], ['fixed', '固定'], ['image', '图片'], ['wallpaper', '动态壁纸'], ['off', '关闭']], s0.bg.mode, (v) => {
     if (v === 'image') { file.click(); return; }
+    if (v === 'wallpaper') {
+      if (!wpSummary?.count) {
+        mode.set(get().bg.mode);
+        say('请先在动态壁纸库导入视频或 Steam 431960 壁纸');
+        void openWallpaperManager();
+        return;
+      }
+      save({ bg: { mode: 'wallpaper', wallpaperId: get().bg.wallpaperId || wpSummary.activeId } });
+      return;
+    }
     save({ bg: { mode: v } });
   });
   const swatches = h('div', { class: 'swatches', role: 'radiogroup', 'aria-label': '背景样式' });
@@ -391,6 +427,26 @@ function buildSettingsPanel(sheet: SettingsPage, get: () => Settings, currentSha
   paintPool();
   const intensity = rangeSlider(s0.bg.intensity, (n) => `${Math.round(n * 100)}%`, (v) => save({ bg: { intensity: v } }), '背景强度',
     (v) => dispatchEvent(new CustomEvent('margin:bg-intensity', { detail: v })));
+  const wpBlur = stepSlider([0, 2, 4, 6, 8, 12, 16, 20, 24], clampWallpaperBlur(s0.bg.blur), (n) => (n ? `${n}px` : '清晰'), (v) => {
+    dispatchEvent(new CustomEvent('margin:bg-blur', { detail: v }));
+    save({ bg: { blur: v } });
+  }, '背景模糊度');
+  const wpFit = segmented<WallpaperFit>([['cover', '铺满裁切'], ['contain', '完整显示']], s0.bg.fit === 'contain' ? 'contain' : 'cover', (v) => save({ bg: { fit: v } }));
+  const wpRate = segmented<string>(WALLPAPER_RATES.map((r) => [String(r), `${r}×`]), String(clampWallpaperRate(s0.bg.rate)), (v) => save({ bg: { rate: Number(v) } }));
+  const wpRotate = segmented<WallpaperRotate>([['off', '关闭'], ['visit', '每次进页'], ['5m', '5分'], ['15m', '15分'], ['30m', '30分']], s0.bg.rotate ?? 'off', (v) => save({ bg: { rotate: v } }));
+  const wpOpenBtn = h('button', { type: 'button', class: 'ghost small', onclick: () => void openWallpaperManager() }, icon(ICONS.play), h('span', {}, '打开动态壁纸库'));
+  const wpStatText = h('small', {}, '支持本地 MP4 / WebM / GIF 与 Steam Wallpaper Engine（431960）');
+  const refreshWpSummary = (raw: unknown) => {
+    wpSummary = raw && typeof raw === 'object' ? (raw as WallpaperSummary) : null;
+    wpStatText.textContent = wpSummary?.count
+      ? `已导入 ${wpSummary.count} 项${wpSummary.activeTitle ? ` · 当前：${wpSummary.activeTitle}` : ''}`
+      : '支持本地 MP4 / WebM / GIF 与 Steam Wallpaper Engine（431960）';
+    drawers.forEach((f) => f(get()));
+  };
+  void chrome.storage.local.get(BG_WALLPAPER_SUMMARY_KEY).then((r) => refreshWpSummary(r[BG_WALLPAPER_SUMMARY_KEY])).catch(() => {});
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes[BG_WALLPAPER_SUMMARY_KEY]) refreshWpSummary(changes[BG_WALLPAPER_SUMMARY_KEY].newValue);
+  });
   const file = h('input', { type: 'file', accept: 'image/*', hidden: true, 'aria-label': '选择背景图片' });
   file.addEventListener('change', async () => {
     const f = file.files?.[0];
@@ -459,8 +515,8 @@ function buildSettingsPanel(sheet: SettingsPage, get: () => Settings, currentSha
   // ── 数据：导出 / 导入设置与足迹（JSON 文件，只在本机处理） ──
   const exportData = async () => {
     try {
-      const v = await chrome.storage.local.get(ACTIVITY_KEY);
-      const data = { app: 'margin', format: 1, version: chrome.runtime.getManifest().version, exportedAt: new Date().toISOString(), settings: get(), activity: v[ACTIVITY_KEY] ?? {} };
+      const activity = await exportActivity();
+      const data = { app: 'margin', format: 1, version: chrome.runtime.getManifest().version, exportedAt: new Date().toISOString(), settings: get(), activity };
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
       const manifest = chrome.runtime.getManifest();
       const filename = `margin-backup-${manifest.version_name || manifest.version}-${new Date().toISOString().slice(0, 10)}.json`;
@@ -470,7 +526,8 @@ function buildSettingsPanel(sheet: SettingsPage, get: () => Settings, currentSha
       a.href = url; a.download = filename; a.hidden = true;
       document.body.append(a);
       try { a.click(); } finally { a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60_000); }
-      say(`已发起导出：${filename}（设置和 ${Object.keys(data.activity).length} 天足迹）。保存位置请在浏览器下载记录中查看。`);
+      const days = sanitizeActivity(activity);
+      say(`已发起导出：${filename}（设置和${days ? ` ${Object.keys(days).length} 天足迹` : '原始足迹数据'}）。保存位置请在浏览器下载记录中查看。`);
     } catch { say('导出失败，请重试；若浏览器拦截下载，请检查下载提示。'); }
   };
   const json = h('input', { type: 'file', accept: 'application/json,.json', hidden: true, 'aria-label': '选择要导入的备份文件' });
@@ -653,8 +710,8 @@ function buildSettingsPanel(sheet: SettingsPage, get: () => Settings, currentSha
   const updateInterval = segmented<string>(intervalOptions, String(s0.updateInterval), (v) => save({ updateInterval: Number(v) }));
   sheet.section('overview', '总览', '常用的开关都在这里；左侧可以按类别找到全部设置。',
     row('启用 MARGIN', '关闭后本页立即恢复 B 站原版；也可以在扩展弹窗里重新打开', enabledT),
-    row('其他页面重设计', '播放页、搜索页、空间、动态等，只换外观不改功能', watch),
-    block('按页面重设计', '选中使用映间外观，取消后恢复原站。除首页外还需开启上方总开关；也可在浏览器扩展弹窗重新开启', pages),
+    row('其他页面重设计', '首页以外的总开关。搜索、空间、消息、历史、专栏等页面由此控制', watch),
+    block('按页面重设计', '首页控制站点首页。动态包括动态列表、单条动态和图文，直播包括直播首页和直播间，播放页包括视频、播放列表和番剧。取消选中可恢复原站，也可在扩展弹窗重新开启', pages),
     block('明暗', '跟随系统时随浏览器的深浅色自动切换', theme),
     row('消息提醒', '关闭后顶栏不再显示消息未读数，动态角标不受影响', msgT),
     h('div', { class: 'row' },
@@ -664,6 +721,7 @@ function buildSettingsPanel(sheet: SettingsPage, get: () => Settings, currentSha
       h('div', { class: 'stg-links' },
         h('a', { href: 'https://github.com/jiuyang5354/bilibili-margin', target: '_blank', rel: 'noopener noreferrer' }, 'GitHub'),
         h('a', { href: 'https://github.com/jiuyang5354/bilibili-margin/releases', target: '_blank', rel: 'noopener noreferrer' }, '更新日志'))),
+    h('div', { class: 'block' }, releaseHistory()),
     row('版本更新', '商店版由浏览器自动更新；解压安装版下载后覆盖原文件夹并重新加载。', h('div', { style: 'max-width:240px;min-width:0;text-align:right' }, checkUpdate, updateStatus)),
     h('div', { class: 'row' },
       h('div', { class: 'row-label' },
@@ -673,7 +731,7 @@ function buildSettingsPanel(sheet: SettingsPage, get: () => Settings, currentSha
 
   sheet.section('appearance', '外观', '配色、质感、字体和背景。',
     row('强调色', '按钮、选中态和关键数字的主题色', accent),
-    row('界面质感', '柔和磨砂、液态折射或简洁平面', glass),
+    row('界面质感', '柔和磨砂、Apple 极清、强折射棱镜或简洁平面', glass),
     row('封面悬停预览', '鼠标停留半秒后静音播放', preview),
     row('控件动效', '按钮、面板、三连和卡片过渡；背景与天气独立设置', effects),
     row('减少动画', '暂停背景、天气、悬停和开场动画，固定账号工牌；系统减少动态效果始终生效', reduceM),
@@ -694,6 +752,9 @@ function buildSettingsPanel(sheet: SettingsPage, get: () => Settings, currentSha
     row('动态自动刷新', '停在动态页顶部时检测到新动态自动刷新；关闭后仅弹出新动态提示胶囊', feedAutoT),
     sub('背景'),
     block('模式', '随机：每次打开换一款，不连续重复', mode),
+    h('div', { class: 'row' },
+      h('div', { class: 'row-label' }, h('span', {}, '动态壁纸库'), wpStatText),
+      wpOpenBtn),
     block('样式', null, swatches),
     drawer('随机范围', s => { const n = s.bg.pool?.length ?? 0; return n ? `${n} / ${SHADER_IDS.length} 款` : '全部'; },
       h('p', { class: 'sd-note' }, '随机模式只在点亮的样式里挑；太花的点掉就不会再随机到'), poolBox),
@@ -703,7 +764,12 @@ function buildSettingsPanel(sheet: SettingsPage, get: () => Settings, currentSha
         h('div', { class: 'row-label' }, h('span', {}, '自定义图片'), h('small', {}, '压缩后只保存在本机')),
         upload, file),
       block('图片链接', '粘贴 HTTPS 图片直链。应用后由浏览器加载，图片服务会收到请求 IP。',
-        h('div', { class: 'city-box' }, h('div', { class: 'city-row' }, imageUrl, previewUrl, applyUrl), imageNote, imagePreview))));
+        h('div', { class: 'city-box' }, h('div', { class: 'city-row' }, imageUrl, previewUrl, applyUrl), imageNote, imagePreview))),
+    drawer('动态壁纸与 Steam 431960', () => (wpSummary?.count ? `${wpSummary.count} 项` : '未导入'),
+      block('背景模糊度', '作用于动态壁纸与自定义图片，减轻杂乱画面对文字的干扰', wpBlur),
+      block('画面适配', '铺满裁切会填满整个视口；完整显示保留画面全貌', wpFit),
+      block('播放速度', '视频壁纸的播放速率（切页或视频全屏时自动暂停省电）', wpRate),
+      block('多壁纸轮播', '在已加入轮播的动态壁纸间自动切换', wpRotate)));
 
   sheet.section('home', '首页', '首页显示什么、怎么排。',
     row('搜索框', '关掉后用顶栏的小搜索框', searchT),
@@ -727,17 +793,21 @@ function buildSettingsPanel(sheet: SettingsPage, get: () => Settings, currentSha
     block('搜索栏样式', '旧版保留原顶栏搜索框，新版原位展开搜索面板并轮播热搜', searchStyle),
     palSpeedRow,
     row('隐藏热搜', '关闭搜索框热搜轮播、搜索面板热搜词与动态页右侧热搜榜', hideHotT),
-    row('Ctrl+K 打开命令面板', 'B 站自己没有 Ctrl+K；和浏览器或其他扩展冲突时关掉，按 / 照样能打开', cmdKT),
+    row('Ctrl+K 打开命令面板', '关闭后仍可按 / 打开', cmdKT),
+    row('搜索页「命令」按钮', '在搜索页顶栏显示「命令 Ctrl K」按钮；隐藏后仍可用快捷键打开，也可右键该按钮快速隐藏', searchCmdBtnT),
     row('悬停指示', '指示条跟随鼠标移到的顶栏图标；关闭后跟随点击', hoverT),
     row('顶栏显示文字', '在快捷入口图标旁显示名称，默认关闭', labelsT),
     row('顶栏固定在页面顶部', '开启后顶栏停留在页面最上方随页面滚走，不再跟随滚动悬浮遮挡内容', headerStaticT),
-    drawer('顶栏入口', s => { const n = s.headHide.length; return n ? `已隐藏 ${n} 个` : '全部显示'; },
-      h('p', { class: 'sd-note' }, '关掉的入口不在顶栏显示；用箭头调整快捷入口顺序。「设置」始终保留'),
+    drawer('顶栏入口', s => { const n = s.headHide.length + Number(!s.courseEnabled); return n ? `已隐藏 ${n} 个` : '全部显示'; },
+      h('p', { class: 'sd-note' }, '「课程」默认关闭，开启后显示顶栏书本入口，并应用课程列表与播放页样式。「足迹」位于首页顶栏。「原版」位于播放、搜索及其他换肤页顶栏。可用箭头调整入口顺序'),
       headList, h('div', { class: 'hl-foot' }, headReset)));
 
   sheet.section('playback', '播放页', '播放器、评论和弹幕。',
     playbackNote,
-    row('顶栏下滚自动隐藏', '播放页向下滚动时收起固定顶栏，向上滚动或鼠标移到顶部边缘时恢复', watchHeaderHideT),
+    row('顶栏下滚自动隐藏', '播放页向下滚动时收起固定顶栏，向上滚动或鼠标移到顶部边缘时恢复；小窗 / 弹出窗口会自动隐藏顶栏', watchHeaderHideT),
+    row('HD 分栏布局', '左栏大屏播放、右栏独立滚动查看评论或推荐（仅普通播放页且视口 ≥1024px 生效，开启后优先于自动宽屏）', watchHdLayoutT),
+    row('HD 右侧栏宽度', '调整 HD 分栏右侧评论 / 推荐区宽度', watchHdWidthS),
+    row('HD 右侧默认显示', '打开视频时右侧优先展示评论或相关推荐', watchHdTabS),
     row('播放器圆角', '关闭后保留完整矩形画面，其他卡片圆角不变', cornersT),
     row('RTX 视频增强兼容', '关闭播放器圆角裁剪与视频区遮罩，保证直通硬件叠加层以稳定触发 NVIDIA RTX 超分 / RTX HDR', rtxCompatT),
     row('SDR 转 HDR 增强', '通过 WebGPU Extended HDR 将 SDR 视频高光拓展至 HDR 屏幕（默认关闭，可在播放器栏按钮或按 Alt+H 一键切换）', hdrEnhanceT),
@@ -762,10 +832,10 @@ function buildSettingsPanel(sheet: SettingsPage, get: () => Settings, currentSha
       block('最低播放量', null, views),
       block('最短时长', null, dur)),
     row('隐藏广告', '隐藏播放页、搜索页、热门排行和番剧页的推广内容', adsT),
-    row('跳过视频内广告', h('span', {}, '默认关闭；普通 BV 视频按社区标记跳过，可撤销。开启后向 ', h('a', { href: 'https://bsbsb.top/', target: '_blank', rel: 'noopener noreferrer' }, '小电视空降助手'), ' 查询哈希前缀；不保证完播率。'), sponsorT));
+    row('跳过视频内广告', '按 B 站视频明确标注的广告章节跳过，可撤销。未标记的片段正常播放。', sponsorT));
 
   sheet.section('privacy', '隐私与数据', '外部服务、搜索记录和备份。',
-    row('允许外部辅助服务', '默认关闭；开启后允许天气定位、天气查询、社区广告片段和 GitHub 更新查询。服务会接收请求 IP。', externalT),
+    row('允许外部辅助服务', '默认关闭；开启后允许天气定位、天气查询和 GitHub 更新查询。服务会接收请求 IP。', externalT),
     block('更新提醒', '默认关闭。开启后按周期自动查一次最新正式版，发现新版时在扩展图标上标「新」并在页面上提醒一次。安装仍然走官方发布页手动下载，扩展不碰扩展文件夹；商店安装的版本由浏览器自己更新，这里只针对解压安装。', updateInterval),
     row('保存最近搜索', '默认关闭。开启后在扩展内保留搜索历史，最多 8 条、30 天过期；仍在网页里的旧版记录会在开启后移入。', historyT),
     row('搜索记录', null, clearHistory),
@@ -788,7 +858,8 @@ function buildSettingsPanel(sheet: SettingsPage, get: () => Settings, currentSha
     [batchAutoSizeT, on(batchNavT)], [batchSizeIn, on(batchNavT), off(batchAutoSizeT)],
     [batchPrefetchT, on(batchNavT)], [batchRefreshT, on(batchNavT)],
     [watchHeaderHideT, off(headerStaticT)],
-    [sponsorT, on(externalT)],         // 小电视空降助手（background/sponsor）
+    [watchHdWidthS, on(watchHdLayoutT)],
+    [watchHdTabS, on(watchHdLayoutT)],
     [updateInterval, on(externalT)],   // 更新提醒查 GitHub（background/update-reminder）
     // 「检查更新」按钮保持可点：外部服务关闭时点击会提示去隐私分类开启（reported-20261118 回归）
     [intro, off(reduceM)],             // shouldPlayIntro：减少动画时不放开场
@@ -814,19 +885,21 @@ function buildSettingsPanel(sheet: SettingsPage, get: () => Settings, currentSha
   };
   const bindings: [HTMLElement, ...Preference[]][] = [
     [enabledT, 'enabled'], [watch, 'watch'], [pages, 'pageOff'], [theme, 'theme'], [msgT, 'msgRemind'],
-    [accent, 'accent'], [glass, 'glass'], [preview, 'hoverPreview'], [effects, 'uiEffects'], [reduceM, 'reduceMotion'], [intro, 'intro'],
+    [accent, 'accent'], [glass, 'glass', 'glassPreset'], [preview, 'hoverPreview'], [effects, 'uiEffects'], [reduceM, 'reduceMotion'], [intro, 'intro'],
     [fontS, 'titleFont'], [fontIn, 'bodyFont'], [monoT, 'monoNum'], [zoomS, 'zoom'], [radS, 'radius'],
     [favD, 'favDirect'], [favCols, 'favColumns'], [idD, 'idDrag'], [followListT, 'feedFollowList'], [feedLayout, 'feedLayout'],
     [dfsS, 'dynamicSize'], [feedAutoT, 'feedAutoRefresh'], [mode, { bg: 'mode' }], [swatches, { bg: 'shader' }],
     [poolBox, { bg: 'pool' }], [intensity, { bg: 'intensity' }],
+    [wpBlur, { bg: 'blur' }], [wpFit, { bg: 'fit' }], [wpRate, { bg: 'rate' }], [wpRotate, { bg: 'rotate' }],
     [searchT, { homeHide: ['search'] }], [dateT, { homeHide: ['date'] }], [refreshT, { homeHide: ['refresh'] }],
     [foot, 'footprint'], [wxT, 'weather'], [cardBits, { homeHide: CARD_BITS.map(([bit]) => bit) }],
     [cols, 'cols'], [homeDefaultTab, 'homeDefaultTab'], [classicSources, 'classicSources'], [homeWidth, 'homeWidth'],
     [orderBox, 'homeOrder'], [batchNavT, 'batchNav'], [batchAutoSizeT, 'batchAutoSize'], [batchSizeIn, 'batchSize'],
     [batchPrefetchT, 'batchPrefetch'], [batchRefreshT, 'batchRefresh'], [tabRefreshT, 'tabRefresh'],
     [searchStyle, 'searchStyle'], [palSpeedIn, 'paletteSpeed'], [hideHotT, 'hideHotSearch'], [cmdKT, 'cmdK'],
-    [hoverT, 'headHover'], [labelsT, 'headLabels'], [headerStaticT, 'headerStatic'], [headList, 'headHide', 'headOrder'],
-    [watchHeaderHideT, 'watchHeaderHide'], [cornersT, 'playerCorners'], [rtxCompatT, 'rtxCompat'], [hdrEnhanceT, 'hdrEnhance'],
+    [searchCmdBtnT, { headHide: [SEARCH_COMMAND_ENTRY] }],
+    [hoverT, 'headHover'], [labelsT, 'headLabels'], [headerStaticT, 'headerStatic'], [headList, 'headHide', 'headOrder', 'courseEnabled'],
+    [watchHeaderHideT, 'watchHeaderHide'], [watchHdLayoutT, 'watchHdLayout'], [watchHdWidthS, 'watchHdWidth'], [watchHdTabS, 'watchHdTab'], [cornersT, 'playerCorners'], [rtxCompatT, 'rtxCompat'], [hdrEnhanceT, 'hdrEnhance'],
     [hdrStrengthS, 'hdrStrength'], [cfsS, 'commentSize'], [wideT, 'wide'], [autoExtT, 'autoplayExt'], [autoW, 'autoWeb'],
     [webS, 'webScroll'], [spdK, 'speedKeys'], [treeT, 'replyTree'], [airT, 'danmakuAirborne'], [jumpT, 'danmakuJump'], [cdnList, 'cdn'],
     [kw, { filters: 'keywords' }], [ups, { filters: 'ups' }], [views, { filters: 'minViews' }], [dur, { filters: 'minDuration' }],
@@ -918,6 +991,9 @@ function buildSettingsPanel(sheet: SettingsPage, get: () => Settings, currentSha
       autoW.setAttribute('aria-checked', String(s.autoWeb));
       webS.setAttribute('aria-checked', String(s.webScroll));
       watchHeaderHideT.setAttribute('aria-checked', String(s.watchHeaderHide));
+      watchHdLayoutT.setAttribute('aria-checked', String(s.watchHdLayout));
+      watchHdWidthS.set(String(s.watchHdWidth));
+      watchHdTabS.set(s.watchHdTab);
       spdK.setAttribute('aria-checked', String(s.speedKeys));
       treeT.setAttribute('aria-checked', String(s.replyTree));
       msgT.setAttribute('aria-checked', String(s.msgRemind));
@@ -932,7 +1008,7 @@ function buildSettingsPanel(sheet: SettingsPage, get: () => Settings, currentSha
       radS.set(String(s.radius));
       cfsS.set(String(s.commentSize));
       accent.set(s.accent);
-      glass.set(s.glass);
+      glass.set(glassChoiceOf(s));
       hoverT.setAttribute('aria-checked', String(s.headHover));
       labelsT.setAttribute('aria-checked', String(s.headLabels));
       headerStaticT.setAttribute('aria-checked', String(s.headerStatic));
@@ -940,6 +1016,7 @@ function buildSettingsPanel(sheet: SettingsPage, get: () => Settings, currentSha
       dfsS.set(String(s.dynamicSize));
       feedAutoT.setAttribute('aria-checked', String(s.feedAutoRefresh));
       cmdKT.setAttribute('aria-checked', String(s.cmdK));
+      searchCmdBtnT.setAttribute('aria-checked', String(!s.headHide.includes(SEARCH_COMMAND_ENTRY)));
       paintCdn(s);
       paintHead(s);
       if (!fontIn.matches(':focus')) fontIn.value = s.bodyFont;
@@ -950,6 +1027,10 @@ function buildSettingsPanel(sheet: SettingsPage, get: () => Settings, currentSha
       views.set(s.filters.minViews);
       dur.set(String(s.filters.minDuration));
       intensity.set(s.bg.intensity);
+      wpBlur.set(clampWallpaperBlur(s.bg.blur));
+      wpFit.set(s.bg.fit === 'contain' ? 'contain' : 'cover');
+      wpRate.set(String(clampWallpaperRate(s.bg.rate)));
+      wpRotate.set(s.bg.rotate ?? 'off');
       mode.set(s.bg.mode);
       paintSwatches(s);
       paintDeps();

@@ -3,12 +3,11 @@
  * 先藏原版 / 拦原版脚本。各页面的界面代码按路由从 dist/pages/*.js 动态 import（和 flux.js 同一套做法），
  * 不再把整站代码塞进一个 447KB 的 content.js。
  */
-import { loadSettings, onSettingsChange, redesignEnabled, type RedesignPage, type Settings } from '../shared/settings';
+import { loadSettings, onSettingsChange, redesignEnabled, type Settings } from '../shared/settings';
 import { decimalId } from '../shared/json';
 import { startTracking } from './footprint/beat';
 import { injectFonts } from './fonts';
 import { muteNative, setGuard, guardEnabled } from './native-guard';
-import type { SkinKind } from './ui/watch';
 import watchCss from './watch.css?inline';
 import pagesCss from './pages.css?inline';
 import detailCss from './detail.css?inline';
@@ -20,6 +19,7 @@ import { installAppNavigation } from './navigation';
 import { setSponsorSkip } from './sponsor-skip';
 import { applyAppearance } from './appearance';
 import { guardWatchSearchKeys } from './watch-search-keys';
+import { detailKind, isFeed, isHistory, isHome, isLive, isLiveHome, isMessage, isPage, isSearch, isSpaceAppPath, isWatch, offByUrl, redesignPage, spaceMatch, type SkinKind } from './routes';
 
 // Firefox：内容脚本自带的 fetch 以扩展身份发请求，B 站接口收不到登录 cookie（一直显示未登录）。
 // Firefox 另给了页面身份的 content.fetch，B 站自家域名的请求改走它；其他域名（天气等）照旧。Chrome 没有 content，不受影响。
@@ -82,7 +82,15 @@ function startupSettings(): Promise<Settings> {
   return bootSettings;
 }
 
-const HIDE_CSS = 'html{background:#111!important;overflow:hidden!important}body{display:none!important}@media (prefers-color-scheme: light){html{background:#f5f4f1!important}}';
+// 保留 body 自身处于可渲染状态，只隐藏原站子节点并放行 [popover]/扩展浮层（兼容 Gesturefy / Vimium 等第三方扩展）。
+// 同时让 html 保持可滚动并隐藏滚动条，配合接管页 scroll-bridge 让 Vimium j/k/d/u/gg/G 正常滚动。
+const HIDE_CSS = [
+  'html{background:#111!important;overflow-x:hidden!important;overflow-y:auto!important;scrollbar-width:none!important}',
+  'html::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}',
+  'body{margin:0!important;padding:0!important;height:auto!important;min-height:0!important;background:transparent!important;overflow:visible!important}',
+  'body>:not([popover]):not([data-margin-ext]):not(canvas):not([id*="vimium" i]):not([class*="vimium" i]):not([id*="gesturefy" i]):not([class*="gesturefy" i]):not([id*="crxmouse" i]):not([class*="crxmouse" i]):not([id*="smartup" i]):not([class*="smartup" i]):not([id*="surfingkeys" i]):not([class*="surfingkeys" i]){display:none!important}',
+  '@media (prefers-color-scheme: light){html{background:#f5f4f1!important}}',
+].join('');
 
 /** 文档级全局 CSS：过滤标记、广告规则、减少动画；和换皮 CSS 分开注入 */
 const GLOBAL_CSS_ID = 'margin-global-css';
@@ -136,45 +144,7 @@ function hideOriginal(): HTMLStyleElement {
   return hide;
 }
 
-// /tv/ is the drama channel, even though "tv" has the shape of a locale prefix.
-const isHome = () => location.hostname === 'www.bilibili.com' && /^\/(?!tv(?:\/|$))(?:[a-z]{2}(?:-[A-Za-z]{2,4})?\/?)?(?:index\.html)?$/.test(location.pathname);
-
-const isWatch = () => location.hostname === 'www.bilibili.com' && /^\/(?:[a-z]{2}(?:-[A-Za-z]{2,4})?\/)?(?:video\/(?:BV|av)|list\/(?:ml\d|watchlater|\d))/i.test(location.pathname);
-const isSearch = () => location.hostname === 'search.bilibili.com';
-/** 直播间（v0.47.2）：live.bilibili.com/房间号，只在顶层页面；活动页里嵌的 blanc 房间不管 */
-const isLive = () => location.hostname === 'live.bilibili.com' && /^\/\d+\/?$/.test(location.pathname) && window.top === window;
-const isLiveHome = () => location.hostname === 'live.bilibili.com' && location.pathname === '/' && window.top === window;
-/** 其他接管的页面：除首页、播放页外的 B 站页面（空间、番剧、动态、历史、专栏、稍后再看…） */
-const SKIP = /^\/(?:[a-z]{2}(?:-[A-Za-z]{2,4})?\/)?(?:blackboard|correspond|v\/topic|festival|bnj|ssr)/;
-const isPage = () => /^(www|space|t)\.bilibili\.com$/.test(location.hostname) && !SKIP.test(location.pathname) && window.top === window;
-const LOC = '(?:[a-z]{2}(?:-[A-Za-z]{2,4})?/)?';
-const spaceMatch = () => {
-  if (location.hostname !== 'space.bilibili.com') return null;
-  const match = location.pathname.match(new RegExp(`^/${LOC}(\\d+)(?:/(video|upload/(?:video|opus|article|audio)|dynamic|article|opus|audio|favlist|upload))?/?$`));
-  const ftype = match?.[2] === 'favlist' ? new URLSearchParams(location.search).get('ftype') : null;
-  if (ftype && ftype !== 'create') return null;
-  return match;
-};
-const isMessage = () => location.hostname === 'message.bilibili.com' && window.top === window;
-const isHistory = () => location.hostname === 'www.bilibili.com' && /^\/(?:account\/)?history\/?$/.test(location.pathname) && window.top === window;
-const isFeed = () => location.hostname === 't.bilibili.com' && /^\/?$/.test(location.pathname) && window.top === window;
-/** 详情页：单条动态 / 图文 opus / 专栏 / 番剧播放（和 ui/detail.ts detailKind 保持一致） */
-type DetailKind = 'opus' | 'dyn' | 'read' | 'bangumi';
-function detailKind(): DetailKind | null {
-  const h = location.hostname, p = location.pathname;
-  if (h === 't.bilibili.com' && /^\/\d+\/?$/.test(p)) return 'dyn';
-  if (h !== 'www.bilibili.com') return null;
-  const m = p.match(new RegExp(`^/${LOC}(opus/\\d|read/cv\\d|bangumi/play/(?:ep|ss)\\d)`));
-  return m ? (m[1].startsWith('opus') ? 'opus' : m[1].startsWith('read') ? 'read' : 'bangumi') : null;
-}
-const offByUrl = () => new URLSearchParams(location.search).get('margin') === 'off';
-
-function redesignPage(): RedesignPage | undefined {
-  if (isHome()) return 'home';
-  if (isWatch() || detailKind() === 'bangumi') return 'watch';
-  if (isLive() || isLiveHome()) return 'live';
-  if (isFeed() || detailKind() === 'dyn' || detailKind() === 'opus') return 'feed';
-}
+// 页面识别谓词（isHome / isWatch / detailKind / redesignPage …）统一在 routes.ts
 const redesignOn = (s: Settings) => redesignEnabled(s, redesignPage());
 
 /**
@@ -184,6 +154,25 @@ const redesignOn = (s: Settings) => redesignEnabled(s, redesignPage());
 const SKIN_KEY = `margin:skin:${redesignPage() ?? 'other'}`;
 function skinMirror(): string | null { try { return localStorage.getItem(SKIN_KEY); } catch { return null; } }
 function setSkinMirror(v: string): void { try { if (skinMirror() !== v) localStorage.setItem(SKIN_KEY, v); } catch { /* 隐私模式 */ } }
+function previewHd(width: number, tab: string | null): void {
+  const de = document.documentElement;
+  const enabled = [360, 400, 440].includes(width) && innerWidth >= 1024;
+  if (enabled) de.dataset.marginHdPreview = /^#(?:reply\d+|comment)/i.test(location.hash) || tab !== 'recommend' ? 'comments' : 'recommend';
+  else delete de.dataset.marginHdPreview;
+  if (enabled) de.style.setProperty('--m-hd-width', width + 'px');
+  else de.style.removeProperty('--m-hd-width');
+}
+function rememberHd(settings: Settings): void {
+  try {
+    if (settings.enabled && settings.watchHdLayout) {
+      localStorage.setItem('margin:hd-width', String(settings.watchHdWidth));
+      localStorage.setItem('margin:hd-tab', settings.watchHdTab);
+    } else {
+      localStorage.removeItem('margin:hd-width');
+      localStorage.removeItem('margin:hd-tab');
+    }
+  } catch { /* Storage can be disabled. */ }
+}
 function skinStyle(kind: SkinKind | 'live-home', theme: string): HTMLStyleElement {
   const de = document.documentElement;
   de.classList.add('margin-skin', `margin-${kind}`);
@@ -203,9 +192,12 @@ function skinStyle(kind: SkinKind | 'live-home', theme: string): HTMLStyleElemen
 function unskin(kind: SkinKind | 'live-home'): void {
   const de = document.documentElement;
   document.getElementById('margin-watch-css')?.remove();
-  de.classList.remove('margin-skin', `margin-${kind}`, 'margin-has-bg', 'margin-detail', 'margin-detail-narrow', 'margin-vote');
+  de.classList.remove('margin-skin', `margin-${kind}`, 'margin-has-bg', 'margin-detail', 'margin-detail-narrow', 'margin-vote', 'margin-watch-compact', 'margin-watch-header-hidden', 'margin-watch-hd-active', 'margin-search-focus');
   delete de.dataset.marginTheme;
   delete de.dataset.marginDetail;
+  delete de.dataset.marginHdTab;
+  delete de.dataset.marginHdPreview;
+  de.style.removeProperty('--m-hd-width');
 }
 
 /** 直播首页保留原生导航和布局，只同步主题样式，无需加载播放页界面模块。 */
@@ -232,7 +224,12 @@ async function startWatch(kind: SkinKind = 'watch'): Promise<void> {
   if (sessionStorage.getItem('margin:off') || offByUrl()) { backPill(); return; }
   const mirror = skinMirror();
   // 首次访问还没有镜像，先按默认主题挂上圆角；读到关闭设置后立即撤回。
-  if (mirror !== '0') skinStyle(kind, mirror || 'auto');
+  if (mirror !== '0') {
+    skinStyle(kind, mirror || 'auto');
+    if (kind === 'watch') {
+      try { previewHd(Number(localStorage.getItem('margin:hd-width')), localStorage.getItem('margin:hd-tab')); } catch { /* No cached layout. */ }
+    }
+  }
   const settings = await startupSettings().catch(error => { unskin(kind); throw error; });
   if (settingsReload) return;
   // 屏蔽词在原生页面独立生效；即使关闭了「其他页面重设计」，只开过滤也能用
@@ -248,6 +245,10 @@ async function startWatch(kind: SkinKind = 'watch'): Promise<void> {
     load('search-exact').then(m => m.mountSearchExact(controller.signal)).catch(e => console.error('[MARGIN] 搜索试用加载失败', e));
   }
   skinStyle(kind, settings.theme);
+  if (kind === 'watch') {
+    rememberHd(settings);
+    previewHd(settings.watchHdLayout ? settings.watchHdWidth : 0, settings.watchHdTab);
+  }
   const skin = await guarded('watch', () => load('watch').then((m) => settingsReload ? null : new m.WatchSkin(settings, kind)), () => unskin(kind));
   if (!skin) return;
   // 详情页：右侧作者栏 / 目录 / 操作区按需加载；出错只影响侧栏，换皮照常
@@ -264,6 +265,7 @@ async function startWatch(kind: SkinKind = 'watch'): Promise<void> {
     load('channel-carousel').then(m => m.mountChannelCarousel()).catch(e => console.error('[MARGIN] 分区轮播加载失败', e));
   }
   onSettingsChange((next, prev) => {
+    if (kind === 'watch') rememberHd(next);
     if (redesignOn(next) === redesignOn(prev)) skin.update(next);
   });
 }
@@ -282,8 +284,7 @@ function spaceNative(): void {
     if (href === last) return;
     last = href;
     const u = new URL(href, location.href);
-    if (u.hostname !== 'space.bilibili.com') return;
-    if (new RegExp(`^/${LOC}(\\d+)(?:/(video|upload/video|dynamic|upload))?/?$`).test(u.pathname)) location.assign(u.href);
+    if (isSpaceAppPath(u)) location.assign(u.href);
   };
   const nav = (window as unknown as { navigation?: EventTarget }).navigation;
   if (nav) nav.addEventListener('navigatesuccess', () => check(location.href));
@@ -306,7 +307,7 @@ function backPill(): void {
     b.type = 'button';
     b.textContent = '回到映间';
     b.title = '刚才切回了 B 站原版，点这里换回映间';
-    b.style.cssText = 'position:fixed;left:16px;bottom:16px;z-index:2147483000;height:32px;padding:0 14px;border:0;border-radius:16px;'
+    b.style.cssText = 'position:fixed;left:16px;bottom:16px;z-index:10000;height:32px;padding:0 14px;border:0;border-radius:16px;'
       + 'background:#17181a;color:#fff;font:500 13px/32px system-ui,"PingFang SC","Microsoft YaHei",sans-serif;cursor:pointer;'
       + 'box-shadow:0 0 0 1px rgb(255 255 255/.12),0 4px 12px rgb(0 0 0/.18);opacity:.88;transition:opacity .15s';
     b.onmouseenter = () => { b.style.opacity = '1'; };
@@ -422,7 +423,7 @@ async function guarded<T>(name: string, mount: () => Promise<T>, restore: () => 
   } catch (e) {
     console.error('[MARGIN] 页面模块挂载失败，这一页回到 B 站原版：', name, e);
     document.dispatchEvent(new Event('margin:page-dispose'));
-    for (const id of ['margin-root', 'margin-watch-top', 'margin-bg']) document.getElementById(id)?.remove();
+    for (const id of ['margin-root', 'margin-watch-top', 'margin-bg', 'margin-scroll-spacer']) document.getElementById(id)?.remove();
     try { restore(); } catch { /* ignore */ }
     return null;
   }
@@ -534,7 +535,7 @@ function checkConflicts(): void {
 if (!offByUrl()) checkConflicts();
 
 // The original editor is opened by the detail page's own menu, not a standalone URL.
-if (window.top === window && location.hostname === 't.bilibili.com' && /^\/\d+\/?$/.test(location.pathname) && offByUrl() && location.hash === '#margin-edit') {
+if (window.top === window && detailKind() === 'dyn' && offByUrl() && location.hash === '#margin-edit') {
   history.replaceState(history.state, '', location.pathname + location.search);
   const selector = '#app > .content > .card > .bili-dyn-item > .bili-dyn-item__main > .bili-dyn-item__header .bili-dyn-more';
   let opened: Element | null = null;

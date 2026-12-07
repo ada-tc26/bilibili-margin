@@ -43,12 +43,19 @@ try {
    const card = page.locator('.home-grid .card').filter({ has: page.locator('.meta .pubtime') }).first();
    await card.waitFor();
    for (const width of [220, 400]) {
-     await card.evaluate((el, width) => { el.style.width = width + 'px'; }, width);
-     const stats = await card.locator('.stat').first().boundingBox();
-     const date = await card.locator('.pubtime').boundingBox();
-     if (width === 220) assert(date.y >= stats.y + stats.height);
-     else assert(Math.abs(date.y - stats.y) < 5);
-     assert(await card.locator('.pubtime').evaluate(el => el.scrollWidth <= el.clientWidth));
+     // 推荐结果可替换首张卡，入场动画也会移动它。在同一张卡、同一帧读两个坐标。
+     const layout = await card.evaluate((el, width) => {
+       el.style.width = width + 'px';
+       const stat = el.querySelector('.stat').getBoundingClientRect();
+       const time = el.querySelector('.pubtime');
+       const date = time.getBoundingClientRect();
+       return { width: el.getBoundingClientRect().width, statTop: stat.top, statBottom: stat.bottom,
+         dateTop: date.top, fullDateFits: time.scrollWidth <= time.clientWidth };
+     }, width);
+     assert(Math.abs(layout.width - width) < 1, JSON.stringify(layout));
+     if (width === 220) assert(layout.dateTop >= layout.statBottom, JSON.stringify(layout));
+     else assert(Math.abs(layout.dateTop - layout.statTop) < 5, JSON.stringify(layout));
+     assert(layout.fullDateFits, JSON.stringify(layout));
    }
  });
  await page.goto('https://message.bilibili.com/#/whisper');
@@ -95,8 +102,30 @@ try {
  await worker.evaluate(()=>chrome.storage.local.get('margin:settings').then(s=>chrome.storage.local.set({'margin:settings':{...s['margin:settings'],weather:true,privacyExternal:false}})));
  await page.goto('https://www.bilibili.com/');await page.locator('#margin-root .wx-empty').waitFor();
  await check('101-real-follow-status-without-recommendation-hint',async()=>{
-  await page.locator('#margin-root .card .card-followed').first().waitFor();
+  const badge=page.locator('#margin-root .card .card-followed').first();
+  await badge.waitFor();
   assert(await page.locator('#margin-root .card .card-followed').count()>1);
+  const style=await badge.evaluate(el=>{
+   const author=el.closest('.author');
+   const name=author.querySelector('.author-name');
+   const cs=getComputedStyle(el);
+   const ncs=getComputedStyle(name);
+   return {
+    beforeName:el.compareDocumentPosition(name)&Node.DOCUMENT_POSITION_FOLLOWING,
+    xDelta:Math.abs(el.getBoundingClientRect().left-author.getBoundingClientRect().left),
+    weight:Number(cs.fontWeight),
+    bg:cs.backgroundColor,
+    radius:parseFloat(cs.borderTopLeftRadius),
+    color:cs.color,
+    nameColor:ncs.color,
+   };
+  });
+  assert(style.beforeName>0,'followed pill should sit before author name');
+  assert(style.xDelta<=2,`followed pill should anchor at left edge of author row: ${JSON.stringify(style)}`);
+  assert(style.weight>=600,`followed pill should be bold: ${JSON.stringify(style)}`);
+  assert(style.bg!=='rgba(0, 0, 0, 0)'&&style.bg!=='transparent',`followed pill needs tinted background: ${JSON.stringify(style)}`);
+  assert(style.radius>=10,`followed pill should be rounded capsule: ${JSON.stringify(style)}`);
+  assert.notEqual(style.color,style.nameColor,`followed pill color should stand out from author text: ${JSON.stringify(style)}`);
  });
  await check('128-weather-permission-explained-without-enabling-it',async()=>{
   await page.locator('#margin-root .wx-empty').getByRole('button',{name:'天气联网设置'}).click();
@@ -111,8 +140,8 @@ try {
    const idle=await paint();
    assert.equal(idle.header,'rgba(0, 0, 0, 0)',url);
    assert.equal(idle.outline,'none',`${url}: the idle dark capsule must not have a perimeter outline`);
-   assert.match(idle.rim,/0px 1px 0px 0px inset/,`${url}: missing upper rim`);
-   assert.match(idle.rim,/0px -1px 0px 0px inset/,`${url}: missing lower rim`);
+   assert.match(idle.rim,/1px 1px 0px -0\.25px inset/,`${url}: missing upper rim`);
+   assert.match(idle.rim,/-1px -1px 0px -0\.25px inset/,`${url}: missing lower rim`);
    try {
     await page.emulateMedia({contrast:'more'});
     const contrast=await paint();

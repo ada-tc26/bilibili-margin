@@ -63,6 +63,8 @@ export interface Notice {
   users: Person[]; more: number; time: number;
   verb: string; content: string; quote: string; title: string; image: string; url: string;
   replyTarget?: ReplyTarget;
+  liked?: boolean;
+  quoteId?: string;
 }
 export interface Page { list: Notice[]; cursor: { id: Id; time: number } | null; top?: string }
 export interface Unread { reply: number; at: number; like: number; system: number; chat: number }
@@ -86,6 +88,7 @@ export function jumpUrl(kind: 'reply' | 'at' | 'like', item: any): string {
 }
 
 function parseReplyTarget(item: any): ReplyTarget | undefined {
+  if (item?.type === 'danmu') return;
   const type = Number(item?.business_id);
   const oid = posId(item?.subject_id), parent = posId(item?.source_id), root = posId(item?.root_id) || parent;
   return Number.isInteger(type) && type > 0 && oid && parent ? { type, oid, root, parent } : undefined;
@@ -100,6 +103,15 @@ export async function replyNotice(target: ReplyTarget, message: string): Promise
 
 const person = (u: any): Person => ({ mid: u?.mid ?? 0, name: u?.nickname ?? u?.name ?? '', face: https(u?.avatar ?? u?.face) });
 const VERB: Record<string, string> = { video: '视频', reply: '评论', dynamic: '动态', article: '专栏', album: '动态' };
+
+function replyVerb(x: any): string {
+  const subject = x.item?.business || VERB[x.item?.type] || '内容';
+  if (subject === '评论' || x.item?.type === 'danmu') return `回复了我的${subject}`;
+  // counts 是评论条数；is_multi 仅表示多人。通知只附一条可定位的评论。
+  const count = Number(x.counts);
+  const quantity = Number.isSafeInteger(count) && count > 1 ? ` ${count} 条` : '';
+  return `${Number(x.is_multi) === 1 ? '等人' : ''}对我的${subject}发表了${quantity}评论`;
+}
 
 export function unread(): Promise<Unread> {
   if (unreadRequest) return unreadRequest;
@@ -126,10 +138,11 @@ export async function replies(c: Page['cursor']): Promise<Page> {
   return {
     list: (d.items ?? []).map((x: any): Notice => ({
       id: x.id, kind: 'reply', users: [person(x.user)], more: 0, time: x.reply_time,
-      verb: `回复了我的${VERB[x.item?.type] ?? '内容'}`, content: x.item?.source_content ?? '',
+      verb: replyVerb(x), content: x.item?.source_content ?? '',
       quote: x.item?.target_reply_content || x.item?.root_reply_content || x.item?.title || '',
       title: x.item?.title ?? '', image: https(x.item?.image), url: jumpUrl('reply', x.item),
-      replyTarget: parseReplyTarget(x.item),
+      replyTarget: parseReplyTarget(x.item), liked: Number(x.item?.like_state) === 1,
+      quoteId: posId(x.item?.target_reply_content ? x.item.target_id : x.item?.root_id),
     })),
     cursor: d.cursor && !d.cursor.is_end ? { id: d.cursor.id, time: d.cursor.time } : null,
   };
@@ -208,6 +221,16 @@ export async function ackSession(talker: Id, seq: Id, csrf: string): Promise<voi
   if (result.code !== 0) throw new Error(result.message || result.msg || `code ${result.code}`);
 }
 
+/** 从当前用户的私信列表移除指定会话，聊天记录由 B 站保留。 */
+export async function removeSession(talker: Id, csrf: string): Promise<void> {
+  if (!csrf) throw new Error('登录状态已失效，请重新登录');
+  const body = new URLSearchParams({ talker_id: String(talker), session_type: '1', csrf_token: csrf, csrf, mobi_app: 'web' });
+  const response = await fetch('https://api.vc.bilibili.com/session_svr/v1/session_svr/remove_session', { method: 'POST', credentials: 'include', body });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const result = await readMessageResponse(response);
+  if (result.code !== 0) throw new Error(result.message || result.msg || `code ${result.code}`);
+}
+
 // ---- 私信 ----
 export interface Session { talker: Id; unread: number; last: string; ts: number; maxSeq?: string; lastKey?: string; lastSender?: Id; lastRecalled?: boolean; lastTarget?: string; person?: Person }
 export interface MsgCard { title: string; desc: string; cover: string; url: string; rows: [string, string][]; action: string }
@@ -218,6 +241,17 @@ export interface MessageImage { url: string; width: number; height: number; imag
 
 // 只缓存当前页面已返回的公开表情元数据，不持久化聊天内容。
 const knownEmotes = new Map<string, MessageEmote>();
+export function textEmotes(text: string): MessageEmote[] {
+  return [...new Set(text.match(/\[[^\]\n]{1,100}\]/g) ?? [])].map(token => knownEmotes.get(token)).filter((e): e is MessageEmote => !!e);
+}
+/** 回复通知只有文字。账号面板以外的表情可按原评论 ID 读取，包括楼中楼。 */
+export async function replyEmotes(target: ReplyTarget, rpid: string): Promise<MessageEmote[]> {
+  const data = await get<any>('https://api.bilibili.com/x/v2/reply/detail', { type: target.type, oid: target.oid, root: rpid, ps: 1 });
+  const reply = data?.root;
+  if (posId(reply?.rpid_str ?? reply?.rpid) !== rpid) return [];
+  return Object.entries(reply.content?.emote ?? {}).map(([text, value]) =>
+    parseEmote({ ...(value as object), text })).filter((e): e is MessageEmote => !!e);
+}
 function parseEmote(e: any, panel = false): MessageEmote | null {
   const text = String(e.text ?? '');
   if (!text) return null;
@@ -388,7 +422,7 @@ export async function messages(talker: Id): Promise<Msg[]> {
   return mergeMessages([], (d.messages ?? []).map((m: any): Msg => {
     const type = m.msg_status === 1 ? 5 : m.msg_type;
     const body = msgText(type, m.content);
-    const emotes = [...new Set(body.text.match(/\[[^\]\n]{1,100}\]/g) ?? [])].map(text => knownEmotes.get(text)).filter((e): e is MessageEmote => !!e);
+    const emotes = textEmotes(body.text);
     return { sender: m.sender_uid, type, ...body, ts: m.timestamp, key: decimalId(m.msg_key) ?? '', seq: decimalId(m.msg_seqno) ?? '0',
       recallTarget: m.msg_type === 5 ? recallTarget(m.content) : undefined, emotes, autoReply: isAutoReply(m.msg_source) };
   }).reverse());

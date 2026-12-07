@@ -1,17 +1,19 @@
 import { positiveId, type BiliId } from '../../shared/json';
 import type { Settings } from '../../shared/settings';
 import { invalidateFollowStatus } from '../api/follow-status';
-import { block, follow, followTags, setUserTags, userTags, spaceInfo, spaceLive, spaceRecent, spaceVideos, spaceCollections, spaceCollectionVideos, createSpaceSearch, type SpaceCollection, type SpaceInfo, type VideoKind, type VideoOrder } from '../api/space';
+import { block, follow, followTags, setUserTags, userTags, spaceInfo, spaceLive, spaceRecent, spaceVideos, spaceCollections, spaceCollectionVideos, createSpaceSearch, type SpaceCollection, type SpaceInfo, type SpaceMedal, type VideoKind, type VideoOrder } from '../api/space';
 import { deleteSpaceDynamic, spaceDynamics } from '../api/dyn';
 import { videoCard, skeleton } from './card';
 import { dynCard, dynData } from './dyn';
 import { segmented, toast } from './controls';
-import { fmtAgo, fmtCount, fmtDuration, h, icon, ICONS } from './dom';
+import { fmtAgo, fmtCount, fmtDuration, h, icon, ICONS } from '../dom';
 import type { Video } from '../api/feed';
 import { cardData } from './card';
 import { attachPreview } from './preview';
 import { cardPlayButton } from './card-play';
-import { csrf, PageShell } from './shell';
+import { laterButton } from './later-btn';
+import { PageShell } from './shell';
+import { csrf } from '../api/http';
 import { createFavorites } from './favorites';
 import { createLaterDrawer } from './drawer';
 import { createHistoryDrawer } from './history-drawer';
@@ -24,6 +26,7 @@ import { publicFolders, publicFolder, folderPlayUrl, folderUrl, folderVideos, ty
 import { nav } from '../api/http';
 import { favoriteActions } from './favorite-actions';
 import { ensureFolderPocket, folderPocketLayers } from './folder-pocket';
+import { attachTabsIndicator, setBarStuck } from './tabs-indicator';
 
 type Tab = 'video' | 'dynamic' | 'coin' | 'like' | 'collections' | 'article' | 'audio' | 'favorites';
 type Layout = 'grid' | 'list';
@@ -147,7 +150,12 @@ export class SpaceApp {
     // 吸顶时标签变成和首页一样的玻璃胶囊，不再直接压在封面上（v0.47.1）
     const barMark = h('div', { class: 'bar-mark', 'aria-hidden': 'true' });
     s.main.append(hero, barMark, bar, this.collectionHead, this.hitBox, this.list, this.status, this.sentinel);
-    new IntersectionObserver(([e]) => { bar.classList.toggle('stuck', !e.isIntersecting && e.boundingClientRect.top < 80); }, { root: s.app, rootMargin: '-72px 0px 0px 0px', threshold: 0 }).observe(barMark);
+    const tabsInd = attachTabsIndicator(tabs);
+    new IntersectionObserver((entries) => {
+      const e = entries[entries.length - 1];
+      if (!e) return;
+      setBarStuck(bar, !e.isIntersecting && e.boundingClientRect.top < 80, tabsInd);
+    }, { root: s.app, rootMargin: '-72px 0px 0px 0px', threshold: 0 }).observe(barMark);
 
     let profile: HTMLElement | null = null;
     spaceInfo(this.mid, (info) => {
@@ -354,7 +362,12 @@ export class SpaceApp {
         h('div', { class: 'sp-who' },
           h('div', { class: 'sp-kicker' },
             avatar,
-            h('div', { class: 'eyebrow' }, h('span', { class: 'en' }, 'Space'), h('span', { class: 'caps' }, `UID ${i.mid}`), h('span', { class: 'no' }, `LV${i.level}`), i.vip ? h('span', { class: 'sp-vip' }, i.vip) : null)),
+            h('div', { class: 'eyebrow' },
+              h('span', { class: 'en' }, 'Space'),
+              h('span', { class: 'caps' }, `UID ${i.mid}`),
+              h('span', { class: 'no' }, `LV${i.level}`),
+              i.vip ? h('span', { class: 'sp-vip' }, i.vip) : null,
+              i.fansMedal ? renderSpaceMedal(i.fansMedal) : null)),
           h('h1', {}, i.name),
           i.official ? h('p', { class: 'sp-official' }, i.official) : null,
           i.sign ? h('p', { class: 'sp-sign' }, i.sign) : null,
@@ -386,7 +399,7 @@ export class SpaceApp {
       h('div', { class: 'card-cover-wrap' }, h('a', { class: 'cover', href, ...ext, title: v.title },
         h('img', { src: v.cover ? `${v.cover}@320w_180h_1c.webp` : '', alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }),
         v.duration ? h('span', { class: 'dur' }, fmtDuration(v.duration)) : null,
-        v.badge ? h('span', { class: 'tag-charge', title: v.badge }, v.badge) : null), cardPlayButton(v)),
+        v.badge ? h('span', { class: 'tag-charge', title: v.badge }, v.badge) : null), cardPlayButton(v), laterButton(v.bvid, v.aid)),
       h('a', { class: 'vr-title', href, ...ext }, v.title),
       h('span', { class: 'vr-note' }, h('span', {}, `${fmtCount(v.views)} 播放`), h('span', {}, fmtAgo(v.pubdate))),
       h('a', { class: 'vr-go', href, ...ext, 'aria-label': '打开' }, icon(ICONS.arrow)));
@@ -723,7 +736,7 @@ export class SpaceApp {
               };
               tools.append(remove);
             }
-            card.querySelector(':scope > .dy-eyebrow > .dy-open')?.replaceWith(tools);
+            card.querySelector(':scope > .dy-eyebrow > .dy-open')?.before(tools);
           }
           card.toggleAttribute('data-margin-filtered', !this.allows(targetOfDyn(d)));
           this.list.append(card);
@@ -745,4 +758,21 @@ export class SpaceApp {
       if (gen === this.gen && !this.done && !this.loading && this.sentinel.getBoundingClientRect().top < innerHeight + 900) this.load();
     });
   }
+}
+
+function renderSpaceMedal(medal: SpaceMedal): HTMLElement {
+  const attrs: Record<string, string | boolean | undefined> = {
+    class: 'sp-medal',
+    title: `粉丝勋章：${medal.name} Lv.${medal.level}`,
+    'aria-label': `粉丝勋章 ${medal.name} ${medal.level} 级`,
+    style: `--mc:${medal.color};--mc2:${medal.colorEnd};--mcb:${medal.colorBorder}`,
+    'data-unlit': !medal.lit || undefined,
+  };
+  const body = [
+    h('span', { class: 'sp-medal-name' }, medal.name),
+    h('span', { class: 'sp-medal-lv' }, String(medal.level)),
+  ];
+  return medal.targetId
+    ? h('a', { ...attrs, href: `https://space.bilibili.com/${medal.targetId}`, target: '_blank', rel: 'noopener' }, ...body)
+    : h('span', attrs, ...body);
 }

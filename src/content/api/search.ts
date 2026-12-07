@@ -1,5 +1,5 @@
 import { readJson, positiveId, type BiliId } from '../../shared/json';
-import { getJSON, getWbi } from './http';
+import { csrf, getJSON, getWbi, https } from './http';
 export { searchHistory, rememberSearch, forgetSearch } from './search-history';
 /** 搜索联想、热搜、稍后再看——都是 B 站网页端自己在用的接口（只允许 www.bilibili.com 跨域） */
 export interface Suggest { term: string; html: string }
@@ -15,10 +15,15 @@ export async function suggest(term: string, signal?: AbortSignal): Promise<Sugge
 /* 热搜（v0.40.0）：改用 B 站顶栏同款的 wbi 签名接口 /x/web-interface/wbi/search/square（带 platform=web，登录后与原生顶栏一致），
  * 失败再退回旧的未签名接口；缓存 5 分钟，长时间开着的首页再次打开搜索时会刷新，不再一直显示打开页面时的那一批 */
 let hotCache: Promise<Hot[]> | null = null;
+let hotValue: Hot[] | null = null;
 let hotAt = 0;
 const HOT_TTL = 5 * 60_000;
 type TrendResp = { trending?: { list?: { keyword: string; show_name: string }[] } };
 const toHot = (b: TrendResp | undefined) => (b?.trending?.list ?? []).map((x) => ({ keyword: x.keyword, name: x.show_name || x.keyword }));
+/** 同步读取尚未过期的热搜缓存（零网络请求，避免首次打开命令面板在形变第 1 帧二次重排） */
+export function peekHotSearch(): Hot[] | null {
+  return hotValue && Date.now() - hotAt < HOT_TTL ? hotValue : null;
+}
 export function hotSearch(): Promise<Hot[]> {
   if (hotCache && Date.now() - hotAt < HOT_TTL) return hotCache;
   hotAt = Date.now();
@@ -27,11 +32,11 @@ export function hotSearch(): Promise<Hot[]> {
     .then((l) => (l.length ? l : Promise.reject(new Error('empty'))))
     .catch(() => fetch('https://api.bilibili.com/x/web-interface/search/square?limit=10', { credentials: 'include' })
       .then((r) => readJson(r)).then((b) => toHot(b?.data)))
+    .then((l) => { if (l.length) hotValue = l; return l; })
     .catch(() => { hotCache = null; return []; });
   return hotCache;
 }
 
-const csrf = () => document.cookie.match(/(?:^|;\s*)bili_jct=([^;]+)/)?.[1] ?? '';
 
 /** 加入稍后再看；未登录返回 false */
 export async function addWatchLater(bvid: string): Promise<{ ok: boolean; msg: string }> {
@@ -57,7 +62,7 @@ export async function watchLater(): Promise<LaterItem[] | null> {
   if (b.code !== 0) throw new Error(b.message || `code ${b.code}`);
   /* eslint-disable-next-line @typescript-eslint/no-explicit-any */
   return ((b.data?.list ?? []) as any[]).map((v) => ({
-    aid: v.aid, bvid: v.bvid, title: v.title, cover: (v.pic ?? '').replace(/^http:/, 'https:'), duration: v.duration ?? 0,
+    aid: v.aid, bvid: v.bvid, title: v.title, cover: https(v.pic), duration: v.duration ?? 0,
     progress: v.progress ?? 0, author: v.owner?.name ?? '', mid: v.owner?.mid ?? 0, addAt: v.add_at ?? 0,
   }));
 }

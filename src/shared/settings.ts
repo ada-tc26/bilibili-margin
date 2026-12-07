@@ -1,4 +1,6 @@
 import { BATCH_DEFAULT, clampBatchSize } from './batch';
+import { isGlassPreset, type GlassPreset } from './glass';
+import { clampWallpaperBlur, clampWallpaperRate, isWallpaperFit, isWallpaperRotate, type WallpaperFit, type WallpaperRotate } from './wallpaper';
 
 export type Theme = 'auto' | 'light' | 'dark';
 export type ClassicSource = 'follow' | 'like' | 'coin' | 'fav';
@@ -12,10 +14,8 @@ export function normalizeClassicSources(value: unknown): ClassicSource[] {
 export const REDESIGN_PAGES = ['home', 'feed', 'live', 'watch'] as const;
 export type RedesignPage = typeof REDESIGN_PAGES[number];
 export const REDESIGN_LABELS: Record<RedesignPage, string> = { home: '首页', feed: '动态', live: '直播', watch: '播放页' };
-/** 只保留经典配色（雾蓝 / 夜蓝已按用户要求移除） */
-export type Palette = 'classic';
 export type ShaderId = 'aurora' | 'silk' | 'mesh' | 'grain' | 'ice' | 'veil' | 'smoke' | 'neuro' | 'flow' | 'rays' | 'blend' | 'flux' | 'gate';
-export type BgMode = 'random' | 'fixed' | 'image' | 'off';
+export type BgMode = 'random' | 'fixed' | 'image' | 'wallpaper' | 'off';
 
 /** 首页可以隐藏的部件（v0.43）：首页顶部的搜索框、日期栏、换一批按钮，以及卡片上的各项信息 */
 export type HomeBit = 'search' | 'date' | 'refresh' | 'author' | 'views' | 'danmaku' | 'ago' | 'dur' | 'reason' | 'modalPlay';
@@ -56,14 +56,25 @@ export interface Background {
   intensity: number;
   /** 随机模式只在这些里面挑（v0.48，评论区 K-aloy：有些样式太花，想禁掉一部分）；空 = 全部 */
   pool?: ShaderId[];
+  /** 当前动态壁纸 ID（存储在扩展源 IndexedDB）；空串表示自动取壁纸库首张 */
+  wallpaperId?: string;
+  /** 背景模糊度（px）：0–24，作用于动态壁纸与自定义图片 */
+  blur?: number;
+  /** 动态壁纸画面适配：cover 铺满裁切 / contain 完整显示 */
+  fit?: WallpaperFit;
+  /** 动态壁纸播放倍速：0.5 / 0.75 / 1 / 1.25 / 1.5 */
+  rate?: number;
+  /** 多壁纸轮播策略：off 关闭 / visit 每次进页随机 / 5m / 15m / 30m */
+  rotate?: WallpaperRotate;
 }
 
 export interface Settings {
   enabled: boolean;
   theme: Theme;
-  palette: Palette;
-  accent: 'classic' | 'blue' | 'pink';
+  accent: 'classic' | 'blue' | 'pink' | 'wallpaper';
   glass: 'soft' | 'liquid' | 'flat';
+  /** 液态玻璃光学预设（仅 glass === 'liquid' 时生效）：Apple 极清 / 强折射棱镜 / 轻磨砂水滴 */
+  glassPreset: GlassPreset;
   hoverPreview: boolean;
   /** 重新设计视频播放页（保留 B 站原生播放器与评论） */
   watch: boolean;
@@ -91,6 +102,12 @@ export interface Settings {
   webScroll: boolean;
   /** 播放页向下滚动时自动隐藏固定顶栏，上滚或移到顶部边缘时恢复（#258） */
   watchHeaderHide: boolean;
+  /** 播放页 HD 分栏布局：左栏大屏播放、右栏独立滚动查看评论或推荐 */
+  watchHdLayout: boolean;
+  /** HD 分栏右侧栏宽度（px）：360 / 400 / 440 */
+  watchHdWidth: 360 | 400 | 440;
+  /** HD 分栏右侧默认显示：评论 / 相关推荐 */
+  watchHdTab: 'comments' | 'recommend';
   headerStatic: boolean;
   /** v0.49：播放页 X / C 减速加速 0.1×、Z 在当前倍速与 1× 之间切换（B 站评论建议） */
   speedKeys: boolean;
@@ -123,6 +140,7 @@ export interface Settings {
   headHide: string[];
   headOrder: string[];
   headLabels: boolean;
+  courseEnabled: boolean;
   feedLayout: 'classic' | 'sidebar';
   /** 动态正文字号（px，#272）：14 / 16 默认 / 18 / 20 */
   dynamicSize: 14 | 16 | 18 | 20;
@@ -163,7 +181,7 @@ export interface Settings {
   autoplayExt: boolean;
   /** 隐藏广告与推广（v0.47），默认开启；只做展示层过滤 */
   hideAds: boolean;
-  /** 社区广告片段自动跳过，默认关闭；只读小电视空降助手数据 */
+  /** 自动跳过视频中明确标注的广告章节，默认关闭。 */
   sponsorSkip: boolean;
   /** 弹幕中的空降时间建议，默认关闭；用户点击后跳转，可撤销 */
   danmakuJump: boolean;
@@ -205,9 +223,9 @@ export function normalizeHomeOrder(value: unknown): HomeSection[] {
 export const DEFAULTS: Settings = {
   enabled: true,
   theme: 'auto',
-  palette: 'classic',
   accent: 'classic',
   glass: 'soft',
+  glassPreset: 'clear',
   hoverPreview: true,
   watch: true,
   pageOff: [],
@@ -222,6 +240,9 @@ export const DEFAULTS: Settings = {
   autoWeb: false,
   webScroll: true,
   watchHeaderHide: false,
+  watchHdLayout: false,
+  watchHdWidth: 400,
+  watchHdTab: 'comments',
   headerStatic: false,
   speedKeys: true,
   replyTree: true,
@@ -240,6 +261,7 @@ export const DEFAULTS: Settings = {
   monoNum: true,
   headHide: [],
   headOrder: [],
+  courseEnabled: false,
   headLabels: false,
   feedLayout: 'classic',
   dynamicSize: 16,
@@ -274,7 +296,7 @@ export const DEFAULTS: Settings = {
   commentSize: 14,
   headHover: true,
   filters: { keywords: [], ups: [], minViews: 0, minDuration: 0 },
-  bg: { mode: 'random', shader: 'aurora', intensity: 0.6 },
+  bg: { mode: 'random', shader: 'aurora', intensity: 0.6, wallpaperId: '', blur: 0, fit: 'cover', rate: 1, rotate: 'off' },
 };
 
 /** 字体名只留字母、数字、中日韩文字、空格和 - _ .，最长 64 个字：会拼进 CSS font-family，不能带引号分号 */
@@ -297,27 +319,38 @@ function strList(v: unknown): string[] {
   return Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === 'string' && x.length <= 16))].slice(0, 20) : [];
 }
 
-const KEY = 'margin:settings';
+/** 设置在 chrome.storage.local 里的键；其他模块一律 import，不要手写字面量 */
+export const SETTINGS_KEY = 'margin:settings';
 export const BG_IMAGE_KEY = 'margin:bg-image';
 
-function merge(raw: (Partial<Settings> & { autoUpdate?: unknown }) | undefined): Settings {
-  const { autoUpdate: _legacy, ...r } = raw ?? {};
+function merge(raw: (Partial<Settings> & { autoUpdate?: unknown; palette?: unknown }) | undefined): Settings {
+  const { autoUpdate: _legacy, palette: _palette, ...r } = raw ?? {};
   return {
     ...DEFAULTS,
     ...r,
     pageOff: Array.isArray(r.pageOff) ? REDESIGN_PAGES.filter(p => r.pageOff!.includes(p)) : [],
     filters: { ...DEFAULTS.filters, ...(r.filters ?? {}) },
-    bg: { ...DEFAULTS.bg, ...(r.bg ?? {}) },
+    bg: {
+      ...DEFAULTS.bg,
+      ...(r.bg ?? {}),
+      wallpaperId: typeof r.bg?.wallpaperId === 'string' ? r.bg.wallpaperId.slice(0, 120) : '',
+      blur: clampWallpaperBlur(r.bg?.blur),
+      fit: isWallpaperFit(r.bg?.fit) ? r.bg.fit : 'cover',
+      rate: clampWallpaperRate(r.bg?.rate),
+      rotate: isWallpaperRotate(r.bg?.rotate) ? r.bg.rotate : 'off',
+    },
     homeHide: Array.isArray(r.homeHide) ? HOME_BITS.filter((b) => r.homeHide!.includes(b)) : [],
     titleFont: r.titleFont === 'sans' ? 'sans' : 'serif',
     theme: r.theme === 'light' || r.theme === 'dark' ? r.theme : 'auto',
-    accent: r.accent === 'blue' || r.accent === 'pink' ? r.accent : 'classic',
+    accent: r.accent === 'blue' || r.accent === 'pink' || r.accent === 'wallpaper' ? r.accent : 'classic',
     glass: r.glass === 'liquid' || r.glass === 'flat' ? r.glass : 'soft',
+    glassPreset: isGlassPreset(r.glassPreset) ? r.glassPreset : 'clear',
     favColumns: r.favColumns === 2 || r.favColumns === 4 ? r.favColumns : 3,
     monoNum: r.monoNum !== false,
     headHide: strList(r.headHide),
     headOrder: strList(r.headOrder),
     headLabels: r.headLabels === true,
+    courseEnabled: r.courseEnabled === true,
     feedLayout: r.feedLayout === 'sidebar' ? 'sidebar' : 'classic',
     dynamicSize: r.dynamicSize === 14 || r.dynamicSize === 18 || r.dynamicSize === 20 ? r.dynamicSize : 16,
     feedAutoRefresh: r.feedAutoRefresh === true,
@@ -343,6 +376,9 @@ function merge(raw: (Partial<Settings> & { autoUpdate?: unknown }) | undefined):
     hideHotSearch: r.hideHotSearch === true,
     wide: r.wide === true,
     watchHeaderHide: r.watchHeaderHide === true,
+    watchHdLayout: r.watchHdLayout === true,
+    watchHdWidth: r.watchHdWidth === 360 || r.watchHdWidth === 440 ? r.watchHdWidth : 400,
+    watchHdTab: r.watchHdTab === 'recommend' ? 'recommend' : 'comments',
     headerStatic: r.headerStatic === true,
     playerCorners: r.playerCorners !== false,
     rtxCompat: r.rtxCompat === true,
@@ -364,13 +400,12 @@ function merge(raw: (Partial<Settings> & { autoUpdate?: unknown }) | undefined):
     radius: r.radius === 0 || r.radius === 50 || r.radius === 150 ? r.radius : 100,
     commentSize: r.commentSize === 15 || r.commentSize === 16 || r.commentSize === 17 ? r.commentSize : 14,
     headHover: r.headHover !== false,
-    palette: 'classic', // 旧版存过 mist，统一回到经典
   };
 }
 
 export async function loadSettings(): Promise<Settings> {
-  const r = await chrome.storage.local.get(KEY);
-  return merge(r[KEY] as Partial<Settings> | undefined);
+  const r = await chrome.storage.local.get(SETTINGS_KEY);
+  return merge(r[SETTINGS_KEY] as Partial<Settings> | undefined);
 }
 
 export function redesignEnabled(s: Settings, page?: RedesignPage): boolean {
@@ -385,7 +420,7 @@ export function writeSettings({ patch, replace }: SettingsWrite): Promise<Settin
   const write = writes.then(async () => {
     const current = replace ? DEFAULTS : await loadSettings();
     const next = merge({ ...current, ...patch, filters: { ...current.filters, ...patch.filters }, bg: { ...current.bg, ...patch.bg } });
-    await chrome.storage.local.set({ [KEY]: next });
+    await chrome.storage.local.set({ [SETTINGS_KEY]: next });
     return next;
   });
   writes = write.then(() => {}, () => {});
@@ -405,8 +440,8 @@ export function saveSettings(patch: SettingsPatch): Promise<Settings> {
 
 export function onSettingsChange(cb: (s: Settings, prev: Settings) => void): () => void {
   const listener: Parameters<typeof chrome.storage.onChanged.addListener>[0] = (changes, area) => {
-    if (area !== 'local' || !changes[KEY]) return;
-    cb(merge(changes[KEY].newValue as Partial<Settings>), merge(changes[KEY].oldValue as Partial<Settings>));
+    if (area !== 'local' || !changes[SETTINGS_KEY]) return;
+    cb(merge(changes[SETTINGS_KEY].newValue as Partial<Settings>), merge(changes[SETTINGS_KEY].oldValue as Partial<Settings>));
   };
   chrome.storage.onChanged.addListener(listener);
   return () => chrome.storage.onChanged.removeListener(listener);
@@ -424,15 +459,19 @@ export function sanitizeSettings(raw: unknown): Settings | null {
   if (typeof r.privacyExternal === 'boolean') out.privacyExternal = r.privacyExternal;
   if ((UPDATE_INTERVALS as readonly number[]).includes(r.updateInterval as number)) out.updateInterval = r.updateInterval as number;
   if (typeof r.searchHistory === 'boolean') out.searchHistory = r.searchHistory;
-  if (r.accent === 'classic' || r.accent === 'blue' || r.accent === 'pink') out.accent = r.accent;
+  if (r.accent === 'classic' || r.accent === 'blue' || r.accent === 'pink' || r.accent === 'wallpaper') out.accent = r.accent;
   if (r.glass === 'soft' || r.glass === 'liquid' || r.glass === 'flat') out.glass = r.glass;
+  if (isGlassPreset(r.glassPreset)) out.glassPreset = r.glassPreset;
   if (typeof r.uiEffects === 'boolean') out.uiEffects = r.uiEffects;
   if (typeof r.dynamicVideoOnly === 'boolean') out.dynamicVideoOnly = r.dynamicVideoOnly;
   if (r.favColumns === 2 || r.favColumns === 3 || r.favColumns === 4) out.favColumns = r.favColumns;
-  const bool = (k: 'enabled' | 'hoverPreview' | 'watch' | 'intro' | 'footprint' | 'weather' | 'favDirect' | 'autoWeb' | 'webScroll' | 'watchHeaderHide' | 'headerStatic' | 'speedKeys' | 'replyTree' | 'idDrag' | 'monoNum' | 'reduceMotion' | 'wide' | 'hideAds' | 'sponsorSkip' | 'danmakuJump' | 'danmakuAirborne' | 'msgRemind' | 'appFeed' | 'rerank' | 'headHover' | 'tabRefresh') => { if (typeof r[k] === 'boolean') out[k] = r[k] as boolean; };
+  const bool = (k: 'enabled' | 'hoverPreview' | 'watch' | 'intro' | 'footprint' | 'weather' | 'favDirect' | 'autoWeb' | 'webScroll' | 'watchHeaderHide' | 'watchHdLayout' | 'headerStatic' | 'speedKeys' | 'replyTree' | 'idDrag' | 'monoNum' | 'reduceMotion' | 'wide' | 'hideAds' | 'sponsorSkip' | 'danmakuJump' | 'danmakuAirborne' | 'msgRemind' | 'appFeed' | 'rerank' | 'headHover' | 'tabRefresh') => { if (typeof r[k] === 'boolean') out[k] = r[k] as boolean; };
   bool('sponsorSkip'); bool('danmakuJump');
   bool('danmakuAirborne');
   bool('headerStatic');
+  bool('watchHdLayout');
+  if (r.watchHdWidth === 360 || r.watchHdWidth === 400 || r.watchHdWidth === 440) out.watchHdWidth = r.watchHdWidth;
+  if (r.watchHdTab === 'comments' || r.watchHdTab === 'recommend') out.watchHdTab = r.watchHdTab;
   bool('enabled'); bool('hoverPreview'); bool('watch'); bool('intro'); bool('footprint'); bool('weather'); bool('favDirect'); bool('autoWeb'); bool('webScroll'); bool('watchHeaderHide'); bool('speedKeys'); bool('replyTree'); bool('idDrag'); bool('monoNum');
   bool('reduceMotion'); bool('wide'); bool('hideAds'); bool('msgRemind'); bool('appFeed'); bool('rerank'); bool('headHover'); bool('tabRefresh');
   if (r.radius === 0 || r.radius === 50 || r.radius === 100 || r.radius === 150) out.radius = r.radius;
@@ -441,6 +480,7 @@ export function sanitizeSettings(raw: unknown): Settings | null {
   if (Array.isArray(r.headHide)) out.headHide = strList(r.headHide);
   if (Array.isArray(r.headOrder)) out.headOrder = strList(r.headOrder);
   if (typeof r.headLabels === 'boolean') out.headLabels = r.headLabels;
+  if (typeof r.courseEnabled === 'boolean') out.courseEnabled = r.courseEnabled;
   if (r.feedLayout === 'classic' || r.feedLayout === 'sidebar') out.feedLayout = r.feedLayout;
   if (r.dynamicSize === 14 || r.dynamicSize === 16 || r.dynamicSize === 18 || r.dynamicSize === 20) out.dynamicSize = r.dynamicSize;
   if (typeof r.feedAutoRefresh === 'boolean') out.feedAutoRefresh = r.feedAutoRefresh;
@@ -480,10 +520,15 @@ export function sanitizeSettings(raw: unknown): Settings | null {
   const b = (r.bg && typeof r.bg === 'object' ? r.bg : {}) as Record<string, unknown>;
   const SHADERS: ShaderId[] = ['aurora', 'silk', 'mesh', 'grain', 'ice', 'veil', 'smoke', 'neuro', 'flow', 'rays', 'blend', 'flux', 'gate'];
   out.bg = {
-    mode: (['random', 'fixed', 'image', 'off'] as BgMode[]).includes(b.mode as BgMode) ? (b.mode as BgMode) : DEFAULTS.bg.mode,
+    mode: (['random', 'fixed', 'image', 'wallpaper', 'off'] as BgMode[]).includes(b.mode as BgMode) ? (b.mode as BgMode) : DEFAULTS.bg.mode,
     shader: SHADERS.includes(b.shader as ShaderId) ? (b.shader as ShaderId) : DEFAULTS.bg.shader,
     intensity: num(b.intensity, 1) ?? DEFAULTS.bg.intensity,
     pool: Array.isArray(b.pool) ? SHADERS.filter((x) => (b.pool as unknown[]).includes(x)) : [],
+    wallpaperId: typeof b.wallpaperId === 'string' ? b.wallpaperId.slice(0, 120) : '',
+    blur: clampWallpaperBlur(b.blur),
+    fit: isWallpaperFit(b.fit) ? b.fit : 'cover',
+    rate: clampWallpaperRate(b.rate),
+    rotate: isWallpaperRotate(b.rotate) ? b.rotate : 'off',
   };
   return merge(out);
 }

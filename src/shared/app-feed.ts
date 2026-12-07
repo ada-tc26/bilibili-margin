@@ -6,7 +6,8 @@
  * 接口与签名参考 bilibili-API-collect（APP 签名、TV 扫码登录）和 BewlyBewly（MIT）的「授权 App」做法，原生重写。
  */
 import { positiveId, type BiliId } from './json';
-import { md5 } from '../content/api/md5';
+import { md5 } from './md5';
+import { parseCount } from './parse';
 
 export const APP_AUTH_KEY = 'margin:app-auth';
 
@@ -38,12 +39,6 @@ export function appSign(params: Record<string, string | number>): string {
   return `${p.toString()}&sign=${md5(p.toString() + APPSEC)}`;
 }
 
-/** 「55.8万」「1.2亿」「198」→ 数字，卡片的播放量格式化要用 */
-export function parseCount(s: string): number {
-  const m = /^([\d.]+)\s*(万|亿)?/.exec(String(s || '').trim());
-  if (!m) return 0;
-  return Math.round(parseFloat(m[1]) * (m[2] === '亿' ? 1e8 : m[2] === '万' ? 1e4 : 1));
-}
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export function toAppItem(it: any): AppItem | null {
