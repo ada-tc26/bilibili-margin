@@ -11,3 +11,6 @@ dist-firefox
 .security-tools/
 .browsers/
 artifacts/
+.DS_Store
+__pycache__/
+*.pyc
