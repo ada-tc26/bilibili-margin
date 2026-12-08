@@ -7,7 +7,11 @@ export type WeatherLocationMessage = { margin: 'weather-location' } & (
   | { op: 'manual'; loc: Loc }
   | { op: 'auto'; loc: Loc; revision: number }
   | { op: 'clear' }
+  | { op: 'locate' }
 );
+export type IpLocateResult =
+  | { ok: true; loc: Loc }
+  | { ok: false; reason: 'privacy' | 'timeout' | 'network' | 'http' | 'invalid'; status?: number; error?: string };
 export function validLocation(value: unknown): value is Loc {
   const v = value as Loc | null;
   return !!v && typeof v.name === 'string' && v.name.length > 0 && v.name.length <= 160

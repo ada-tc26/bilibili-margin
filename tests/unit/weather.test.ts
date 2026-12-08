@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleWeatherLocation } from '../../src/background/weather-location';
 import { AUTO_LOCATION_TTL, WEATHER_LOCATION_KEY, type WeatherLocationMessage } from '../../src/shared/weather-location';
 // This suite isolates shared-location/cache behavior; the real domestic provider has its own integration tests.
 vi.mock('../../src/content/api/weather-cn', () => ({ chinaWeather: vi.fn(async () => null) }));
@@ -14,11 +13,14 @@ const forecast = (temp = 25) => ({ utc_offset_seconds: 28800,
   daily: { time: ['2026-11-10'], weather_code: [3], temperature_2m_min: [temp - 2], temperature_2m_max: [temp + 2] } });
 const deferred = () => { let resolve!: (r: Response) => void; const promise = new Promise<Response>(done => { resolve = done; }); return { promise, resolve }; };
 let api: typeof import('../../src/content/api/weather');
+let handleWeatherLocation: typeof import('../../src/background/weather-location').handleWeatherLocation;
+let locateIpLocation: typeof import('../../src/background/weather-location').locateIpLocation;
 let store: Record<string, any>, listeners: ((changes: Record<string, any>, area: string) => void)[];
 beforeEach(async () => {
   vi.resetModules(); store = { 'margin:settings': { privacyExternal: true } }; listeners = [];
   let queue = Promise.resolve<unknown>(undefined);
   vi.stubGlobal('chrome', { runtime: { sendMessage: vi.fn((m: WeatherLocationMessage) => {
+    if (m.op === 'locate') return locateIpLocation();
     const result = queue.then(() => handleWeatherLocation(m)); queue = result.catch(() => {}); return result;
   }) }, storage: { local: {
     get: vi.fn(async (key: string) => ({ [key]: store[key] })),
@@ -31,7 +33,9 @@ beforeEach(async () => {
   const local = new Map<string, string>();
   vi.stubGlobal('localStorage', { getItem: (key: string) => local.get(key) ?? null,
     setItem: (key: string, value: string) => local.set(key, value), removeItem: (key: string) => local.delete(key) });
-  vi.stubGlobal('dispatchEvent', vi.fn()); api = await import('../../src/content/api/weather');
+  vi.stubGlobal('dispatchEvent', vi.fn());
+  ({ handleWeatherLocation, locateIpLocation } = await import('../../src/background/weather-location'));
+  api = await import('../../src/content/api/weather');
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -170,6 +174,38 @@ describe('定位与预报请求', () => {
   it('IP HTTP失败不继续请求上海天气', async () => {
     const fetcher = vi.fn(async () => response({}, 503)); vi.stubGlobal('fetch', fetcher);
     await expect(api.weather()).rejects.toThrow('粗定位'); expect(api.savedLoc()).toBeNull(); expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ margin: 'weather-location', op: 'locate' });
+  });
+  it('IP返回HTTP 429时提示请求过于频繁且不保存位置，后台并发定位只发一次请求', async () => {
+    const ip = deferred();
+    const fetcher = vi.fn(() => ip.promise);
+    vi.stubGlobal('fetch', fetcher);
+    const first = locateIpLocation(), second = locateIpLocation();
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+    ip.resolve(response({ success: false, message: 'Rate limit exceeded' }, 429));
+    expect(await Promise.all([first, second])).toEqual([
+      { ok: false, reason: 'http', status: 429, error: 'IP 粗定位请求过于频繁，请手动选择城市' },
+      { ok: false, reason: 'http', status: 429, error: 'IP 粗定位请求过于频繁，请手动选择城市' },
+    ]);
+    await expect(api.weather()).rejects.toThrow('过于频繁');
+    expect(api.savedLoc()).toBeNull();
+  });
+  it('后台定位的超时、断网与隐私关闭原因完整传回内容脚本', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new DOMException('aborted', 'AbortError'); }));
+    await expect(api.weather()).rejects.toMatchObject({ name: 'AbortError' });
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('offline'); }));
+    await expect(api.weather()).rejects.toBeInstanceOf(TypeError);
+    let started!: () => void;
+    const fetching = new Promise<void>(done => { started = done; });
+    vi.stubGlobal('fetch', vi.fn((_url, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      started();
+    })));
+    const pending = api.weather();
+    await fetching;
+    store['margin:settings'] = { privacyExternal: false };
+    for (const cb of listeners) cb({ 'margin:settings': { newValue: store['margin:settings'] } }, 'local');
+    await expect(pending).rejects.toMatchObject({ name: 'PrivacyBlocked' });
   });
   it('自动位置有效期内不重新定位，相同预报复用缓存', async () => {
     store[WEATHER_LOCATION_KEY] = { revision: 1, loc: { ...zhuhai, manual: false, at: Date.now() } };

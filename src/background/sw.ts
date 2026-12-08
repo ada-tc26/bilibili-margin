@@ -13,7 +13,7 @@ import { SEARCH_HISTORY_KEY, type HistoryMessage } from '../shared/privacy';
 import { recordVersionInstall } from './updates';
 import { claimReminder, initReminder, runCheck, syncSchedule, UPDATE_ALARM } from './update-reminder';
 import { isReleaseUrl } from '../shared/update-reminder';
-import { handleWeatherLocation } from './weather-location';
+import { handleWeatherLocation, locateIpLocation } from './weather-location';
 import type { WeatherLocationMessage } from '../shared/weather-location';
 import { onSettingsChange, writeSettings, type SettingsWrite } from '../shared/settings';
 
@@ -135,7 +135,11 @@ chrome.runtime.onMessage.addListener((m: FpMessage | AppMessage | HistoryMessage
     }).then(() => reply({ ok: true }), () => reply({ ok: false }));
     return true;
   }
-  if (m.margin === 'weather-location') { serial(() => handleWeatherLocation(m)).then(reply, () => reply({ ok: false, error: '天气位置保存失败' })); return true; }
+  if (m.margin === 'weather-location') {
+    if (m.op === 'locate') { locateIpLocation().then(reply, () => reply({ ok: false, reason: 'http', error: 'IP 粗定位暂时不可用，请选择城市' })); return true; }
+    serial(() => handleWeatherLocation(m)).then(reply, () => reply({ ok: false, error: '天气位置保存失败' }));
+    return true;
+  }
   if (m.margin === 'privacy') { serial(() => handleHistory(m)).then(reply, () => reply({ ok: false, entries: [] })); return true; }
   if (m && m.margin === 'app') { handleApp(m).then(reply, () => reply({ ok: false, error: '推荐请求失败，请稍后重试' })); return true; }
   if (!m || m.margin !== 'fp') return;

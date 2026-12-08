@@ -2,7 +2,7 @@
 /** 天气：中国城市优先中央气象台，其他情况沿用 Open-Meteo；ipwho.is 提供 IP 粗定位，城市可手动改。 */
 import { optionalFetch, PrivacyBlocked } from '../../shared/privacy';
 import { loadSettings } from '../../shared/settings';
-import { AUTO_LOCATION_TTL, WEATHER_LOCATION_KEY, validLocation, type Loc, type WeatherLocation, type WeatherLocationMessage } from '../../shared/weather-location';
+import { AUTO_LOCATION_TTL, WEATHER_LOCATION_KEY, validLocation, type IpLocateResult, type Loc, type WeatherLocation, type WeatherLocationMessage } from '../../shared/weather-location';
 import { localCities } from './weather-city-search';
 import type { WeatherKind, Wx, WxDay, WxHour } from './weather-model';
 export type { Loc } from '../../shared/weather-location';
@@ -93,11 +93,15 @@ export async function clearLoc(): Promise<void> {
 }
 
 async function ipLoc(): Promise<Loc> {
-  const response = await optionalFetch('ip', 'https://ipwho.is/?fields=success,city,latitude,longitude');
-  if (!response.ok) throw new Error('IP 粗定位暂时不可用，请选择城市');
-  const r = await response.json();
-  const loc = { name: r.city || '当前位置', lat: r.latitude, lon: r.longitude };
-  if (!r.success || !validLocation(loc)) throw new Error('IP 粗定位失败，请选择城市');
+  const reply = await chrome.runtime.sendMessage({ margin: 'weather-location', op: 'locate' }) as IpLocateResult | undefined;
+  if (!reply?.ok) {
+    if (reply?.reason === 'privacy') throw new PrivacyBlocked();
+    if (reply?.reason === 'timeout') throw new DOMException('天气请求超时，请重试', 'AbortError');
+    if (reply?.reason === 'network') throw new TypeError('IP 粗定位失败');
+    throw new Error(reply?.error || 'IP 粗定位暂时不可用，请选择城市');
+  }
+  if (!validLocation(reply.loc)) throw new Error('IP 粗定位失败，请选择城市');
+  const loc = reply.loc;
   const names = await localCities(loc.name, 6);
   const nearby = names.find(p => Math.abs(p.lat - loc.lat) < .5 && Math.abs(p.lon - loc.lon) < .5);
   return nearby ? { ...loc, name: nearby.name, region: nearby.region } : loc;
