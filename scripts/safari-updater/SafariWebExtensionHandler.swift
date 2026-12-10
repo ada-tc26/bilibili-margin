@@ -12,25 +12,14 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
             context.completeRequest(returningItems: [response], completionHandler: nil)
         }
 
-        guard let action = message?["action"], ["visit", "status", "interval"].contains(action),
+        guard let action = message?["action"], ["visit", "status"].contains(action),
               let port = Bundle.main.object(forInfoDictionaryKey: "MarginUpdatePort") as? Int,
-              let token = Bundle.main.object(forInfoDictionaryKey: "MarginUpdateToken") as? String else {
+              let token = Bundle.main.object(forInfoDictionaryKey: "MarginUpdateToken") as? String,
+              let url = URL(string: "http://127.0.0.1:\(port)/\(action)") else {
             reply(["ok": false])
             return
         }
 
-        var path = action
-        if action == "interval" {
-            guard let raw = message?["minutes"], let minutes = Int(raw), (1...1440).contains(minutes) else {
-                reply(["ok": false])
-                return
-            }
-            path += "/\(minutes)"
-        }
-        guard let url = URL(string: "http://127.0.0.1:\(port)/\(path)") else {
-            reply(["ok": false])
-            return
-        }
         var request = URLRequest(url: url, timeoutInterval: 3)
         request.httpMethod = action == "status" ? "GET" : "POST"
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")

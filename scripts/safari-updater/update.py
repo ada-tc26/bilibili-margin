@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Local MARGIN Safari updater with periodic release checks."""
+"""Local MARGIN Safari updater triggered by Safari visits."""
 
 import argparse
-from contextlib import closing
 import ctypes
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
@@ -11,12 +10,12 @@ from pathlib import Path
 import plistlib
 import re
 import secrets
-import select
+import socket
 import shutil
 import subprocess
 import tempfile
 from time import sleep, time
-from threading import Event, Thread
+from threading import Thread
 from urllib.request import Request, urlopen
 
 LABEL = "local.margin.safari.update"
@@ -35,9 +34,7 @@ PENDING = STATE / "pending"
 PENDING_APP = PENDING / "MARGIN.app"
 PROJECT = Path("MARGIN.xcodeproj/project.xcproj")
 PATCH_PATHS = ("src/content/ui/hero-search.ts", "src/content/ui/command-palette.ts", "tests/search-return.mjs")
-CHECK_INTERVAL = 15 * 60
-RETRY_INTERVAL = 5 * 60
-CHECK_INTERVALS = (5, 15, 30, 60, 360, 1440)
+SOCKET_NAME = "Visits"
 
 
 def run(*args, cwd=None):
@@ -223,26 +220,6 @@ def prepare_release(tag, config):
         build_app(checkout / "dist", tag[1:], config)
 
 
-def safari_open():
-    return subprocess.run(["/usr/bin/pgrep", "-x", "Safari"], capture_output=True).returncode == 0
-
-
-def wait_for_safari_exit():
-    result = subprocess.run(["/usr/bin/pgrep", "-x", "Safari"], capture_output=True, text=True)
-    if result.returncode != 0:
-        return
-    pid = int(result.stdout.splitlines()[0])
-    with closing(select.kqueue()) as queue:
-        event = select.kevent(pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
-                              fflags=select.KQ_NOTE_EXIT)
-        try:
-            queue.control([event], 1, 30)
-        except ProcessLookupError:
-            pass  # Safari quit between pgrep and registering the event.
-        except PermissionError:
-            pass  # Fall back to the worker's scheduled process check.
-
-
 def swap_apps(first, second):
     # macOS RENAME_SWAP keeps the installed path valid even if the process stops mid-update.
     rename = ctypes.CDLL(None, use_errno=True).renamex_np
@@ -273,8 +250,8 @@ def register_current(retired):
     raise ValueError(f"Expected {expected!r}; PlugInKit returned {registered_versions()!r}")
 
 
-def deploy(*, allow_open=False):
-    if not PENDING_APP.exists() or (not allow_open and safari_open()):
+def deploy():
+    if not PENDING_APP.exists():
         return
     run("/bin/chmod", "-R", "a+rX", str(PENDING_APP))
     if identity(PENDING_APP) != identity(APP) or identity(PENDING_APP / ADDON) != identity(APP / ADDON):
@@ -283,8 +260,6 @@ def deploy(*, allow_open=False):
     known = {str(path / ADDON) for path in (APP, PENDING_APP, previous)}
     if not set(registered()) <= known:
         raise ValueError("Found a different installed MARGIN copy")
-    if not allow_open and safari_open():
-        return
     if previous.exists():
         unregister(previous)
         shutil.rmtree(previous)
@@ -306,21 +281,50 @@ def deploy(*, allow_open=False):
     print("Installed MARGIN " + bundle_info(APP)["CFBundleShortVersionString"], flush=True)
 
 
-def check_due(last, now, minutes=CHECK_INTERVAL // 60):
-    checked_at = last.get("checked_at")
-    interval = minutes * 60 if last.get("state") == "checked" else RETRY_INTERVAL
-    return not isinstance(checked_at, (int, float)) or now < checked_at or now - checked_at >= interval
+def launchd_socket():
+    lib = ctypes.CDLL(None)
+    activate = lib.launch_activate_socket
+    activate.argtypes = (ctypes.c_char_p, ctypes.POINTER(ctypes.POINTER(ctypes.c_int)), ctypes.POINTER(ctypes.c_size_t))
+    activate.restype = ctypes.c_int
+    descriptors = ctypes.POINTER(ctypes.c_int)()
+    count = ctypes.c_size_t()
+    result = activate(SOCKET_NAME.encode(), ctypes.byref(descriptors), ctypes.byref(count))
+    if result:
+        raise OSError(result, os.strerror(result))
+    try:
+        if count.value != 1:
+            for index in range(count.value):
+                os.close(descriptors[index])
+            raise ValueError("Expected one loopback socket from launchd")
+        fd = descriptors[0]
+    finally:
+        lib.free.argtypes = (ctypes.c_void_p,)
+        lib.free(descriptors)
+    return socket.socket(fileno=fd)
 
 
-def service(config):
-    wake = Event()
-    wake.set()
+def check_and_deploy(config, stamp):
+    def record(state):
+        write_json(stamp, {"checked_at": time(), "state": state})
+
+    try:
+        deploy()
+        record("checking")
+        tag = latest_release()
+        print("Checked upstream: " + tag, flush=True)
+        if version(tag[1:]) > build_version(APP)[0]:
+            record("building")
+            prepare_release(tag, config)
+            deploy()
+        record("checked")
+    except Exception as error:
+        record("error")
+        print(f"Update stopped: {error}", flush=True)
+
+
+def service(config, listener=None):
     stamp = STATE / "last-check.json"
-    preferences = STATE / "preferences.json"
-
-    def interval():
-        value = read_json(preferences).get("minutes") if preferences.exists() else None
-        return value if value in CHECK_INTERVALS else CHECK_INTERVAL // 60
+    worker = None
 
     class VisitHandler(BaseHTTPRequestHandler):
         def authorized(self, path):
@@ -329,20 +333,13 @@ def service(config):
             )
 
         def do_POST(self):
-            setting = re.fullmatch(r"/interval/([0-9]{1,4})", self.path)
-            if setting and self.authorized(self.path):
-                minutes = int(setting[1])
-                if minutes not in CHECK_INTERVALS:
-                    self.send_error(400)
-                    return
-                write_json(preferences, {"minutes": minutes})
-                wake.set()
-                self.do_GET_status()
-                return
+            nonlocal worker
             if not self.authorized("/visit"):
                 self.send_error(403)
                 return
-            wake.set()
+            if worker is None or not worker.is_alive():
+                worker = Thread(target=check_and_deploy, args=(config, stamp))
+                worker.start()
             self.send_response(204)
             self.end_headers()
 
@@ -350,13 +347,8 @@ def service(config):
             if not self.authorized("/status"):
                 self.send_error(403)
                 return
-            self.do_GET_status()
-
-        def do_GET_status(self):
             last = read_json(stamp) if stamp.exists() else {}
-            state = last.get("state")
-            body = json.dumps({"ok": True, "state": state, "pending": PENDING_APP.exists(),
-                               "minutes": interval(), "intervals": CHECK_INTERVALS}).encode()
+            body = json.dumps({"ok": True, "state": last.get("state"), "pending": PENDING_APP.exists()}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -366,38 +358,22 @@ def service(config):
         def log_message(self, *_):
             pass
 
-    def worker():
-        while True:
-            wake.wait(timeout=1 if PENDING_APP.exists() else 30)
-            wake.clear()
-            try:
-                deploy()
-                last = read_json(stamp) if stamp.exists() else {}
-                if check_due(last, time(), interval()):
-                    write_json(stamp, {"checked_at": time(), "state": "checking"})
-                    try:
-                        tag = latest_release()
-                        print("Checked upstream: " + tag, flush=True)
-                        current = build_version(APP)[0]
-                        if PENDING_APP.exists():
-                            current = max(current, build_version(PENDING_APP)[0])
-                        if version(tag[1:]) > current:
-                            write_json(stamp, {"checked_at": time(), "state": "building"})
-                            prepare_release(tag, config)
-                        write_json(stamp, {"checked_at": time(), "state": "checked"})
-                    except Exception:
-                        write_json(stamp, {"checked_at": time(), "state": "error"})
-                        raise
-                if PENDING_APP.exists():
-                    wait_for_safari_exit()
-                    deploy()
-            except Exception as error:
-                print(f"Update stopped: {error}", flush=True)
+    class VisitServer(HTTPServer):
+        def get_request(self):
+            connection, address = super().get_request()
+            connection.settimeout(3)
+            return connection, address
 
-    with HTTPServer(("127.0.0.1", config["port"]), VisitHandler) as server:
-        Thread(target=worker, daemon=True).start()
-        print("MARGIN updater is listening for Safari visits.", flush=True)
-        server.serve_forever()
+    if listener is None:
+        listener = launchd_socket()
+    with VisitServer(listener.getsockname(), VisitHandler, bind_and_activate=False) as server:
+        server.socket.close()
+        server.socket = listener
+        server.timeout = 1
+        while True:
+            server.handle_request()
+            if worker is None or not worker.is_alive():
+                break
 
 
 def patch_base():
@@ -431,7 +407,9 @@ def install_agent(config):
     plist = agents / (LABEL + ".plist")
     plist.write_bytes(plistlib.dumps({
         "Label": LABEL, "ProgramArguments": [config["python"], str(runtime / "update.py"), "serve"],
-        "KeepAlive": True, "RunAtLoad": True, "ThrottleInterval": 30,
+        "ThrottleInterval": 1,
+        "Sockets": {SOCKET_NAME: {"SockNodeName": "127.0.0.1", "SockServiceName": str(config["port"]),
+                                  "SockFamily": "IPv4", "SockType": "stream"}},
         "EnvironmentVariables": {"PATH": str(Path(config["npm"]).parent) + ":/usr/bin:/bin:/usr/sbin:/sbin",
                                  "MARGIN_UPDATER_ROOT": str(ROOT), "GIT_TERMINAL_PROMPT": "0"},
         "StandardOutPath": str(STATE / "update.log"), "StandardErrorPath": str(STATE / "update.log"),
@@ -500,7 +478,7 @@ def main():
     elif action == "stage":
         stage_verified_dist(read_json(path), args.dist.resolve())
     elif action == "deploy-now":
-        deploy(allow_open=True)
+        deploy()
     else:
         service(read_json(path))
 
