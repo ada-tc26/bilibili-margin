@@ -60,3 +60,14 @@ xcrun safari-web-extension-packager ./dist \
 - [Apple：打包 Web 扩展](https://developer.apple.com/documentation/safariservices/packaging-a-web-extension-for-safari)
 - [Apple：运行 Safari Web 扩展](https://developer.apple.com/documentation/safariservices/running-your-safari-web-extension)
 - [MDN：content_scripts 兼容数据](https://github.com/mdn/browser-compat-data/blob/main/webextensions/manifest/content_scripts.json)
+
+## 本机签名版的按需更新（safari 分支）
+
+本机签名版安装在 `delivery/safari/MARGIN.app`。它从上游 GitHub 最新正式版标签单独构建，不会拉取或切换当前工作分支。查看实际版本请读取已安装扩展的 manifest，仓库根目录下的 `dist` 可能是之前的构建。
+
+1. 启用扩展后打开支持的 B 站顶层页面，或在该页重新启用 MARGIN，`page.js` 会通知 `background.js`。后台核对页面来源与开关，再通过 Swift 原生消息处理器向本机发送访问请求。
+2. macOS 通过套接字按需启动 `update.py`。并发访问共享一次检查，工作完成后进程退出。打开弹窗只读取本机更新器状态。上游扩展自己的版本提醒是另一条独立路径。
+3. 有新版时，更新器在临时目录检查标签和清单版本，在首页搜索和命令面板补齐 Safari 输入法判断，并合入天气 IP 后台定位、并发请求合并、隐私开关处理和对应单元测试。若处理函数已变更且无法可靠识别，停止更新并保留已安装版本。激活时从本地提交 `458475a` 生成天气补丁，需保留该提交及其父提交。日常更新使用运行目录中的补丁，不依赖当前检出的分支。
+4. 构建与单元测试通过后，更新器注入 Safari 桥接代码，使用原签名身份打包，校验资源并替换应用。注册失败时回滚。
+
+已有签名版和本机配置时，修改 Python 后可运行 `python3 -m unittest discover -s scripts/safari-updater`，再用 `python3 scripts/safari-updater/update.py activate` 刷新运行副本与按需启动配置。修改 JS 或 Swift 需要重新打包应用。故障排查可查看 `delivery/safari/updater-state/update.log` 和 `last-check.json`。不要分享含本机凭据的 `config.json`。

@@ -33,8 +33,12 @@ STATE = DELIVERY / "updater-state"
 PENDING = STATE / "pending"
 PENDING_APP = PENDING / "MARGIN.app"
 PROJECT = Path("MARGIN.xcodeproj/project.xcproj")
-PATCH_PATHS = ("src/content/ui/hero-search.ts", "src/content/ui/command-palette.ts", "tests/search-return.mjs")
 SOCKET_NAME = "Visits"
+WEATHER_FIX = "458475ade1158e7652d0ef8d7837ea4800c9d58d"
+WEATHER_FILES = (
+    "src/background/sw.ts", "src/background/weather-location.ts",
+    "src/shared/weather-location.ts", "src/content/api/weather.ts", "tests/unit/weather.test.ts",
+)
 
 
 def run(*args, cwd=None):
@@ -193,6 +197,56 @@ def build_app(dist, target, config, destination=PENDING_APP):
             app.rename(destination)
 
 
+def ensure_ime_guards(checkout):
+    """Patch only the search handlers. Safari can end composition before Enter."""
+    handlers = {
+        "command-palette.ts": "const handleInputKey = (e: KeyboardEvent) => {",
+        "hero-search.ts": "input.addEventListener('keydown', (e) => {",
+    }
+    original = "if (e.isComposing) return;"
+    fixed = "if (e.isComposing || e.keyCode === 229) return;"
+    for name, handler in handlers.items():
+        path = checkout / "src/content/ui" / name
+        source = path.read_text()
+        # Only accept the first guard inside the expected handler, never a global shortcut.
+        pattern = re.escape(handler) + r"\s*(?:e\.stopPropagation\(\);\s*)?(?://[^\n]*\n\s*)*"
+        matches = list(re.finditer(pattern, source))
+        if len(matches) != 1:
+            raise ValueError(f"Cannot uniquely identify Safari search handler in {name}")
+        start = matches[0].end()
+        if source.startswith(fixed, start):
+            continue
+        if not source.startswith(original, start):
+            raise ValueError(f"Unexpected Safari IME guard in {name}")
+        path.write_text(source[:start] + fixed + source[start + len(original):])
+
+
+def weather_patch():
+    """Freeze only the reviewed weather delta, independent of the current branch."""
+    def diff(context, paths):
+        return subprocess.check_output([
+            "/usr/bin/git", "diff", "--no-ext-diff", "--no-color", f"-U{context}",
+            WEATHER_FIX + "^", WEATHER_FIX, "--", *paths,
+        ], cwd=ROOT, timeout=30)
+
+    # The worker edits replace entire unique lines. Adjacent imports and the
+    # leading file comment changed upstream. Keep context for insertion hunks.
+    return diff(0, WEATHER_FILES[:2]) + diff(1, WEATHER_FILES[2:])
+
+
+def ensure_weather_fix(checkout, patch):
+    # Check each file separately so an upstreamed file is not patched twice.
+    for name in WEATHER_FILES:
+        if f"diff --git a/{name} b/{name}\n".encode() not in patch:
+            raise ValueError(f"Missing Safari weather patch for {name}")
+        # Allow the first hunk to shift past a newly added file header.
+        cmd = ["/usr/bin/git", "apply", "--unidiff-zero", "--include=" + name]
+        if subprocess.run([*cmd, "--reverse", "--check"], input=patch, cwd=checkout,
+                          capture_output=True).returncode == 0:
+            continue
+        subprocess.run(cmd, input=patch, cwd=checkout, check=True)
+
+
 def prepare_release(tag, config):
     with tempfile.TemporaryDirectory(prefix="release-", dir=STATE) as temp:
         checkout = Path(temp)
@@ -201,18 +255,8 @@ def prepare_release(tag, config):
         run("/usr/bin/git", "checkout", "--detach", "FETCH_HEAD", cwd=checkout)
         if read_json(checkout / "public/manifest.json")["version"] != tag[1:]:
             raise ValueError("Release tag and manifest version disagree")
-        patch = STATE / "ime.patch"
-        if patch.exists() and patch.stat().st_size:
-            already_fixed = subprocess.run(
-                ["/usr/bin/git", "apply", "--reverse", "--check", str(patch)], cwd=checkout, capture_output=True
-            ).returncode == 0
-            if not already_fixed:
-                try:
-                    run("/usr/bin/git", "apply", str(patch), cwd=checkout)
-                except subprocess.CalledProcessError:
-                    raise RuntimeError(
-                        f"Safari patch does not apply to {tag}; regenerate it with update.py activate"
-                    ) from None
+        ensure_ime_guards(checkout)
+        ensure_weather_fix(checkout, (HERE / "weather.patch").read_bytes())
         run(config["npm"], "ci", "--ignore-scripts", "--no-audit", "--no-fund",
             "--registry=https://registry.npmjs.org/", "--replace-registry-host=always", cwd=checkout)
         run(config["npm"], "run", "build", cwd=checkout)
@@ -376,29 +420,10 @@ def service(config, listener=None):
                 break
 
 
-def patch_base():
-    """Upstream release HEAD is based on; the Safari patch is the delta on top of it.
-
-    Using a release tag instead of the local main branch keeps the patch small and
-    independent of how far main has been fetched.
-    """
-    try:
-        return output("/usr/bin/git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "HEAD", cwd=ROOT)
-    except subprocess.CalledProcessError as error:
-        raise ValueError("No release tag found for HEAD; tag the Safari base before installing the updater") from error
-
-
 def install_agent(config):
-    base = patch_base()
-    patch = output("/usr/bin/git", "diff", "--binary", base, "HEAD", "--", *PATCH_PATHS, cwd=ROOT)
-    if patch:
-        print(f"Safari patch: {base}..HEAD", flush=True)
-    else:
-        print(f"No Safari-specific changes since {base}.", flush=True)
-    (STATE / "ime.patch").write_text(patch + ("\n" if patch else ""))
-
     runtime = STATE / "runtime"
     runtime.mkdir(exist_ok=True)
+    (runtime / "weather.patch").write_bytes(weather_patch())
     for name in ("update.py", "page.js", "background.js", "popup.js", "SafariWebExtensionHandler.swift"):
         shutil.copyfile(HERE / name, runtime / name)
 
